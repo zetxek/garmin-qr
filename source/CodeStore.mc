@@ -31,10 +31,12 @@ module CodeStore {
     //! Must stay in step with `resources/settings.xml` and `resources/drawables/properties.xml`.
     const PHONE_CODES = 10;
 
-    //! Set in Storage while a write to the phone's settings has failed and still has to be redone.
+    //! The slots whose phone settings are being written, or whose last write failed. Until they
+    //! are published the phone's values for them are stale, so nothing may adopt those.
     const PUBLISH_PENDING = "phonePublishPending";
 
-    //! The array setting used up to 0.7.0, and the keys of its entries. Only `Migration` reads it.
+    //! The array setting used up to 0.7.0, and the keys of its entries. 
+    //! After the migration it holds only codes there was no room for yet; see `keepForLater`.
     const PROP_CODES = "codesList";
     const PROP_TEXT = "code_$index_text";
     const PROP_TITLE = "code_$index_title";
@@ -334,6 +336,7 @@ module CodeStore {
     function matrixKey(slot as Number) as String { return "qr_matrix_" + slot; }
     function matrixSizeKey(slot as Number) as String { return "qr_matrix_size_" + slot; }
     function matrixRunsKey(slot as Number) as String { return "qr_matrix_runs_" + slot; }
+    function matrixRunsTextKey(slot as Number) as String { return "qr_matrix_runs_text_" + slot; }
     function barsKey(slot as Number) as String { return "code_bars_" + slot; }
     function generatedMetaTextKey(slot as Number) as String { return "gen_meta_text_" + slot; }
     function generatedMetaTypeKey(slot as Number) as String { return "gen_meta_type_" + slot; }
@@ -351,7 +354,17 @@ module CodeStore {
 
         return isBarcode(slot)
             ? Storage.getValue(barsKey(slot)) != null
-            : Storage.getValue(matrixKey(slot)) != null;
+            : Storage.getValue(matrixKey(slot)) != null && hasRunsItNeeds(slot, text);
+    }
+
+    //! A large symbol is only usable with the runs that belong to it. A release that does not
+    //! know about runs may have cached the symbol without them, or replaced it and left old ones.
+    function hasRunsItNeeds(slot as Number, text as String) as Boolean {
+        var side = Storage.getValue(matrixSizeKey(slot));
+        if (!(side instanceof Number) || side < QrMatrix.RUNS_FROM_SIZE) { return true; }
+
+        var runsText = Storage.getValue(matrixRunsTextKey(slot));
+        return runsText instanceof String && runsText.equals(text);
     }
 
     function cachedMatrix(slot as Number) as QrMatrix? {
@@ -363,8 +376,10 @@ module CodeStore {
 
         var matrix = new QrMatrix(side);
         matrix.modules = modules;
-        var runs = Storage.getValue(matrixRunsKey(slot));
-        if (runs instanceof ByteArray) { matrix.runs = runs; }
+        if (side >= QrMatrix.RUNS_FROM_SIZE) {
+            var runs = Storage.getValue(matrixRunsKey(slot));
+            if (runs instanceof ByteArray) { matrix.runs = runs; }
+        }
         return matrix;
     }
 
@@ -382,8 +397,10 @@ module CodeStore {
             Storage.setValue(matrixSizeKey(slot), matrix.size);
             if (matrix.runs != null) {
                 Storage.setValue(matrixRunsKey(slot), matrix.runs as Application.PropertyValueType);
+                Storage.setValue(matrixRunsTextKey(slot), text);
             } else {
                 Storage.deleteValue(matrixRunsKey(slot));
+                Storage.deleteValue(matrixRunsTextKey(slot));
             }
             Storage.deleteValue(barsKey(slot));
             stampGeneratedMeta(slot, text);
@@ -401,6 +418,7 @@ module CodeStore {
             Storage.deleteValue(matrixKey(slot));
             Storage.deleteValue(matrixSizeKey(slot));
             Storage.deleteValue(matrixRunsKey(slot));
+            Storage.deleteValue(matrixRunsTextKey(slot));
             stampGeneratedMeta(slot, text);
         } catch (e) {
             Log.warn("[CodeStore] could not cache the generated code: " + e.getErrorMessage());
@@ -417,6 +435,7 @@ module CodeStore {
         Storage.deleteValue(matrixKey(slot));
         Storage.deleteValue(matrixSizeKey(slot));
         Storage.deleteValue(matrixRunsKey(slot));
+        Storage.deleteValue(matrixRunsTextKey(slot));
         Storage.deleteValue(barsKey(slot));
         Storage.deleteValue(generatedMetaTextKey(slot));
         Storage.deleteValue(generatedMetaTypeKey(slot));
@@ -458,13 +477,28 @@ module CodeStore {
     //!
     //! The app publishes every change made on the watch as it happens, so any difference left is
     //! something the phone saved while the app was closed, and the phone wins. It is only empty
-    //! on a fresh install, and then there is nothing to adopt. The exception is a publish that
-    //! failed: the phone's settings are the stale side then.
+    //! on a fresh install, and then there is nothing to adopt. The exception is a slot whose
+    //! publish failed: the phone's settings are the stale side for that one.
     function reconcile() as Void {
-        if (Storage.getValue(PUBLISH_PENDING) == null && phoneHasCodes()) {
-            adoptProperties();
-        } else {
-            publishProperties();
+        adoptProperties();
+        if (!phoneHasCodes() || pendingPublishes().size() > 0) { publishProperties(); }
+        importKeptCodes();
+    }
+
+    function pendingPublishes() as Array<Number> {
+        var pending = Storage.getValue(PUBLISH_PENDING);
+        return pending instanceof Array ? pending as Array<Number> : [] as Array<Number>;
+    }
+
+    function setPendingPublishes(slots as Array<Number>) as Void {
+        try {
+            if (slots.size() == 0) {
+                Storage.deleteValue(PUBLISH_PENDING);
+            } else {
+                Storage.setValue(PUBLISH_PENDING, slots as Application.PropertyValueType);
+            }
+        } catch (e) {
+            Log.warn("[CodeStore] could not record pending publishes: " + e.getErrorMessage());
         }
     }
 
@@ -481,8 +515,13 @@ module CodeStore {
         if (!phoneHasCodes()) { return false; }
 
         var changed = false;
+        var pending = pendingPublishes();
         for (var slot = 0; slot < PHONE_CODES; slot++) {
-            var text = phoneText(slot);
+            if (pending.indexOf(slot) >= 0) { continue; }
+            // An entry that cannot be read is not an entry that was emptied.
+            var text = property(phoneTextKey(slot));
+            if (!(text instanceof String)) { continue; }
+
             var previousText = getText(slot);
             if (text.length() == 0) {
                 if (previousText != null) {
@@ -503,29 +542,40 @@ module CodeStore {
 
     //! Publish the first `PHONE_CODES` slots into the phone's settings, writing only what differs.
     function publishProperties() as Void {
-        var complete = true;
+        var stale = [] as Array<Number>;
         for (var slot = 0; slot < PHONE_CODES; slot++) {
+            if (!isPublished(slot)) { stale.add(slot); }
+        }
+
+        // Recorded before the first write. The app can be stopped between two of them, and the
+        // next start would take the half-written entry for an edit made on the phone.
+        if (stale.size() > 0) { setPendingPublishes(stale); }
+
+        var failed = [] as Array<Number>;
+        for (var i = 0; i < stale.size(); i++) {
+            var slot = stale[i];
             var text = getText(slot);
-            var type = text != null && isBarcode(slot) ? 1 : 0;
             try {
                 publishString(phoneTextKey(slot), text != null ? text : "");
                 publishString(phoneTitleKey(slot), text != null ? getTitle(slot) : "");
-                if (!phoneType(slot).equals(type.toString())) {
-                    Application.Properties.setValue(phoneTypeKey(slot), type);
-                }
+                Application.Properties.setValue(
+                    phoneTypeKey(slot), text != null && isBarcode(slot) ? 1 : 0);
             } catch (e) {
                 Log.warn("[CodeStore] could not publish slot " + slot + ": " + e.getErrorMessage());
-                complete = false;
+                failed.add(slot);
             }
         }
+        setPendingPublishes(failed);
+    }
 
-        // Without this, the next start would take the phone's stale settings for an edit and
-        // delete the code that could not be published.
-        if (complete) {
-            Storage.deleteValue(PUBLISH_PENDING);
-        } else {
-            Storage.setValue(PUBLISH_PENDING, true);
+    function isPublished(slot as Number) as Boolean {
+        var text = getText(slot);
+        if (text == null) {
+            return phoneText(slot).length() == 0 && phoneTitle(slot).length() == 0
+                && phoneType(slot).equals(TYPE_QR);
         }
+        return phoneText(slot).equals(text) && phoneTitle(slot).equals(getTitle(slot))
+            && phoneType(slot).equals(getType(slot));
     }
 
     function publishString(key as String, value as String) as Void {
@@ -562,35 +612,82 @@ module CodeStore {
         return entries;
     }
 
-    //! Make Storage hold exactly what `codesList` does, if it holds anything.
-    function adoptLegacyList() as Void {
+    //! Make Storage hold exactly what `codesList` does, if it holds anything. Returns the entries
+    //! that could not be saved because Storage is full.
+    function adoptLegacyList() as Array<Dictionary> {
+        var unsaved = [] as Array<Dictionary>;
         var entries = readLegacyList();
-        if (entries.size() == 0) { return; }
+        if (entries.size() == 0) { return unsaved; }
 
-        for (var slot = 0; slot < MAX_CODES; slot++) {
-            if (slot < entries.size()) {
-                var entry = entries[slot];
-                save(slot, entry.get(PROP_TITLE) as String, entry.get(PROP_TEXT) as String, entry.get(PROP_TYPE));
-            } else if (getText(slot) != null) {
-                deleteSlot(slot);
-            }
+        // Deletions first: they free the space the rest may need.
+        for (var slot = entries.size(); slot < MAX_CODES; slot++) {
+            if (getText(slot) != null) { deleteSlot(slot); }
         }
+        for (var slot = 0; slot < entries.size(); slot++) {
+            if (!saveEntry(slot, entries[slot])) { unsaved.add(entries[slot]); }
+        }
+        return unsaved;
+    }
+
+    function saveEntry(slot as Number, entry as Dictionary) as Boolean {
+        return save(slot, entry.get(PROP_TITLE) as String, entry.get(PROP_TEXT) as String, entry.get(PROP_TYPE));
     }
 
     //! Take in codes typed into the new settings before the updated app was first opened, without
-    //! losing the codes already in those slots: they move to a free slot. With no free slot left
-    //! the code already on the watch stays.
-    function mergePhoneCodes() as Void {
+    //! losing the codes already in those slots: they move to a free slot. With no room for both,
+    //! the code already on the watch stays. Returns the typed codes that did not fit.
+    function mergePhoneCodes() as Array<Dictionary> {
+        var unsaved = [] as Array<Dictionary>;
         for (var slot = 0; slot < PHONE_CODES; slot++) {
             var text = phoneText(slot);
             if (text.length() == 0) { continue; }
 
+            var type = phoneType(slot);
             var existing = getText(slot);
-            if (existing != null && !existing.equals(text)) {
-                var free = nextFreeSlot();
-                if (free < 0 || !save(free, getTitle(slot), existing, getType(slot))) { continue; }
+            var free = -1;
+            var saved = true;
+            if (existing != null && !(existing.equals(text) && getType(slot).equals(type))) {
+                free = nextFreeSlot();
+                saved = free >= 0 && save(free, getTitle(slot), existing, getType(slot));
             }
-            save(slot, phoneTitle(slot), text, phoneType(slot));
+            if (saved && !save(slot, phoneTitle(slot), text, type)) {
+                saved = false;
+                if (free >= 0) { deleteSlot(free); }
+            }
+            if (!saved) {
+                var entry = {};
+                entry.put(PROP_TYPE, type);
+                entry.put(PROP_TITLE, phoneTitle(slot));
+                entry.put(PROP_TEXT, text);
+                unsaved.add(entry);
+            }
         }
+        return unsaved;
+    }
+
+    //! Leave codes the watch had no room for in `codesList`, for `importKeptCodes` to pick up once
+    //! there is. An empty list clears it. Nothing on the phone shows this property any more.
+    function keepForLater(entries as Array<Dictionary>) as Void {
+        try {
+            Application.Properties.setValue(PROP_CODES, entries as Application.PropertyValueType);
+        } catch (e) {
+            Log.warn("[CodeStore] could not update codesList: " + e.getErrorMessage());
+        }
+    }
+
+    //! Give codes that were kept for later a free slot each, as far as there is room now.
+    function importKeptCodes() as Void {
+        var entries = readLegacyList();
+        if (entries.size() == 0) { return; }
+
+        var left = [] as Array<Dictionary>;
+        for (var i = 0; i < entries.size(); i++) {
+            var free = nextFreeSlot();
+            if (free < 0 || !saveEntry(free, entries[i])) { left.add(entries[i]); }
+        }
+        if (left.size() == entries.size()) { return; }
+
+        keepForLater(left);
+        publishProperties();
     }
 }

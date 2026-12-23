@@ -15,7 +15,7 @@ Keep your QR codes and barcodes on your Garmin: gym and club cards, loyalty card
 - Free and open source
 
 How to add a code:
-- On your phone: open this app in the Connect IQ app, go to Settings, fill in "Code 1" and save. The first 10 codes can be edited there.
+- On your phone: open this app in the Connect IQ app, go to Settings, fill in the first empty "Code" entry and save. The first 10 codes can be edited there.
 - On your watch: open the app, press START (or tap the screen) and choose Add Code.
 
 Problems or ideas? Use "Contact Developer" on this page, or https://github.com/zetxek/garmin-qr

@@ -21,6 +21,9 @@ cp -r source integration resources manifest.xml monkey.jungle monkey-integration
 cd "$WORK" || exit 1
 # The container has no device fonts, so drawing any text throws. Leave the text out.
 perl -0pi -e 's/dc\.drawText\(.*?\);/;/gs' source/views/*.mc
+# Proof that the app got as far as drawing the code: a run that never started has no errors either.
+perl -0pi -e 's/(CodeRenderer\.drawQr\(.*?\);)/$1 System.println("DREW THE CODE");/s' source/views/AppView.mc
+grep -q 'DREW THE CODE' source/views/AppView.mc || { echo "AppView no longer calls drawQr" >&2; exit 1; }
 
 build() {  # build <output> <jungle> [--unit-test]
     monkeyc -o "$1" -y "$DEVELOPER_KEY" -d "$DEVICE" -f "$2" ${3:-} >build.log 2>&1 \
@@ -65,6 +68,11 @@ for run in first second; do
     if grep -qE 'Error|crash' app.log; then
         cat app.log
         echo "==> The app crashed on its $run run on $DEVICE" >&2
+        exit 1
+    fi
+    if ! grep -q 'DREW THE CODE' app.log; then
+        cat app.log
+        echo "==> The app did not draw the code on its $run run on $DEVICE" >&2
         exit 1
     fi
 done

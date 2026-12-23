@@ -288,6 +288,10 @@ function theLongestCodeIsBuiltInManySmallSlices(logger as Test.Logger) as Boolea
     }
     Test.assertMessage(redrawn.modules.equals(cached.modules), "the runs redraw the same symbol");
 
+    // A release without runs may have replaced the symbol and left these runs behind.
+    Storage.setValue(CodeStore.matrixRunsTextKey(0), "something else");
+    Test.assertMessage(CodeStore.cachedMatrix(0) == null, "runs of another code are not drawn");
+
     Test.assertMessage(slices > 50, "the work was spread out, got " + slices + " slices");
     Test.assertMessage(slices < 120, "but not over more than six seconds, got " + slices + " slices");
     return true;
@@ -313,6 +317,34 @@ function comingBackFromTheMenuFinishesTheCode(logger as Test.Logger) as Boolean 
     Test.assertMessage(view.currentMatrix != null, "the code is finished");
     view.onShow();
     Test.assertMessage(!view.generating, "nothing is left to resume");
+    return true;
+}
+
+//! The code can change while the menu has paused its build. What was being built must not end up
+//! on screen, or in the cache, as the new code.
+(:test)
+function aPausedBuildOfAnEditedCodeIsDropped(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Application.Properties.setValue(CodeGeneration.SETTING, true);
+    CodeStore.save(0, "Pass", "https://example.com/pass?id=42&type=member", CodeStore.TYPE_QR);
+    TestSupport.fakeService();
+    var view = new AppView();
+    view.onHide();
+
+    CodeStore.save(0, "Pass", "B", CodeStore.TYPE_QR);
+    view.onShow();
+    for (var i = 0; i < 200 && view.generating; i++) { view.onGenerateTick(); }
+    var matrix = CodeStore.cachedMatrix(0);
+    Test.assertMessage(matrix != null, "the new code was built");
+    Test.assertEqualMessage(matrix.size, 21, "and it is the short one");
+
+    CodeStore.save(0, "Pass", "https://example.com/pass?id=42&type=member", CodeStore.TYPE_QR);
+    view.onCodesChanged();
+    view.onHide();
+    Application.Properties.setValue(CodeGeneration.SETTING, false);
+    view.onCodesChanged();
+    view.onShow();
+    Test.assertMessage(!view.generating, "nothing resumes once generation is off");
     return true;
 }
 

@@ -3,6 +3,10 @@ import Toybox.Lang;
 //! A QR module matrix: `size` x `size` bytes, 1 for a dark module.
 (:glance)
 class QrMatrix {
+    //! From this size on (version 9) a symbol comes with its runs. Smaller ones are cheap enough
+    //! to draw straight from the modules.
+    static const RUNS_FROM_SIZE = 53;
+
     public var size as Number;
     public var modules as ByteArray;
     //! The dark modules of a large symbol as horizontal runs, three bytes each: row, column and
@@ -468,10 +472,6 @@ class QrBuilder {
     const STEP_RUNS = 6;
     const STEP_DONE = 7;
 
-    //! From this size on (version 9) the symbol comes with its runs. Smaller ones are cheap
-    //! enough to draw straight from the modules.
-    const RUNS_FROM_SIZE = 53;
-
     public var matrix as QrMatrix?;
     public var failed as Boolean = false;
     //! 0-7 to use that mask, or -1 to choose the best. Set before the first `advance()`.
@@ -749,7 +749,7 @@ class QrBuilder {
         candidate = []b;
         codewords = []b;
         line = 0;
-        step = size >= RUNS_FROM_SIZE ? STEP_RUNS : STEP_DONE;
+        step = size >= QrMatrix.RUNS_FROM_SIZE ? STEP_RUNS : STEP_DONE;
     }
 
     //! Collect the runs of dark modules, some rows at a time.

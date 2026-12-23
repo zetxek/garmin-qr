@@ -59,8 +59,8 @@ You can manage your QR and barcode entries using the Garmin Connect IQ app or Ga
 
 - **Remove a Code:**
   1. In the app settings, clear the code's text.
-  2. Save and sync. The last remaining code can only be deleted on the watch, so that empty
-     settings can never wipe your codes.
+  2. Save and sync. At least one of the ten entries has to keep a code: if all of them are
+     empty, nothing is deleted. Delete the last one on the watch.
 
 - **Refresh Codes on Device:**
   - On your watch, open the app and press the menu button (key 4) to access the code menu.

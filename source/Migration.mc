@@ -61,24 +61,19 @@ module Migration {
 
     //! Move the codes from the `codesList` array to the plain settings that replaced it.
     function toPlainSettings(from as Number) as Void {
+        var unsaved = [] as Array<Dictionary>;
         // From 0.1.0 on, `codesList` was what the phone last saved, so it may hold edits made
         // since the app was last open. Before that the two could disagree at random and Storage
         // is what the user saw on the watch -- unless it is empty, which means the codes were
         // set up on the phone and the app was never opened.
         if (from >= SCHEMA_ON_DEVICE_CODES || CodeStore.count() == 0) {
-            CodeStore.adoptLegacyList();
+            unsaved = CodeStore.adoptLegacyList();
         }
+        unsaved.addAll(CodeStore.mergePhoneCodes());
 
-        // Nothing reads the array after this. Emptying it frees the space, and an array left in
-        // the settings is one more thing for the phone to fail on.
-        try {
-            Application.Properties.setValue(
-                CodeStore.PROP_CODES, [] as Array<Application.PropertyValueType>);
-        } catch (e) {
-            Log.warn("[Migration] could not empty codesList: " + e.getErrorMessage());
-        }
-
-        CodeStore.mergePhoneCodes();
+        // Normally this empties the array. A code that did not fit stays in it, because
+        // publishing is about to overwrite the only other copy.
+        CodeStore.keepForLater(unsaved);
         CodeStore.publishProperties();
     }
 

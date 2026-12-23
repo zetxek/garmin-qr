@@ -422,12 +422,14 @@ function aFailedPublishIsRetriedNotAdopted(logger as Test.Logger) as Boolean {
     CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
     CodeStore.publishProperties();
     CodeStore.save(1, "B", "bbb", CodeStore.TYPE_QR);
-    Storage.setValue(CodeStore.PUBLISH_PENDING, true);
+    CodeStore.setPendingPublishes([1] as Array<Number>);
+    TestSupport.phoneSaves(0, "A", "edited", 0);
 
     CodeStore.reconcile();
 
     Test.assertEqualMessage(CodeStore.count(), 2, "both codes are still on the watch");
     TestSupport.assertStringEquals(CodeStore.phoneText(1), "bbb", "and the second reached the phone");
+    TestSupport.assertStringEquals(CodeStore.getText(0), "edited", "an edit to another slot is adopted");
     Test.assertMessage(Storage.getValue(CodeStore.PUBLISH_PENDING) == null, "nothing left to retry");
     return true;
 }

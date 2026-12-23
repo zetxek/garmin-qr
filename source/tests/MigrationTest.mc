@@ -178,3 +178,47 @@ function aCodeTypedBeforeFirstOpeningTheUpdateDisplacesNothing(logger as Test.Lo
     TestSupport.assertStringEquals(CodeStore.phoneText(2), "gym-1", "and the phone shows it there");
     return true;
 }
+
+//! The same number as a QR code and as a barcode are two different codes.
+(:test)
+function theSameTextWithAnotherTypeDisplacesNothing(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    CodeStore.save(0, "Gym", "12345", CodeStore.TYPE_BARCODE);
+    TestSupport.phoneSaves(0, "", "12345", 0);
+
+    Migration.run();
+
+    Test.assertEqualMessage(CodeStore.count(), 2, "both are there");
+    Test.assertMessage(!CodeStore.isBarcode(0), "the QR code is where it was typed");
+    Test.assertMessage(CodeStore.isBarcode(1), "the barcode moved to a free slot");
+    return true;
+}
+
+//! With every slot taken, a code typed before first opening the update waits until one is free.
+(:test)
+function aCodeWithoutRoomIsKeptUntilThereIsSome(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    for (var slot = 0; slot < CodeStore.MAX_CODES; slot++) {
+        CodeStore.save(slot, "", "watch-" + slot, CodeStore.TYPE_QR);
+    }
+    TestSupport.phoneSaves(0, "Library", "library-1", 1);
+
+    Migration.run();
+    CodeStore.reconcile();
+    TestSupport.assertStringEquals(CodeStore.getText(0), "watch-0", "the watch's code stays");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 1, "the typed one is kept");
+
+    CodeStore.deleteSlot(4);
+    CodeStore.publishProperties();
+    CodeStore.reconcile();
+    TestSupport.assertStringEquals(CodeStore.getText(4), "library-1", "it gets the free slot");
+    Test.assertMessage(CodeStore.isBarcode(4), "with its type");
+    TestSupport.assertStringEquals(CodeStore.phoneText(4), "library-1", "and the phone shows it");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 0, "nothing is left waiting");
+
+    CodeStore.reconcile();
+    Test.assertEqualMessage(CodeStore.count(), CodeStore.MAX_CODES, "and the next start changes nothing");
+    return true;
+}

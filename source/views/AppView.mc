@@ -31,6 +31,8 @@ class AppView extends WatchUi.View {
     var generateTimer as Timer.Timer?;
     var generateFor as Number = -1;
     var builder as QrBuilder?;
+    //! What `builder` is encoding. The slot can change under it while a menu is open.
+    var generateText as String = "";
     //! True while the timer is driving `builder`.
     var generating as Boolean = false;
     var emptyLayoutShown as Boolean;
@@ -78,6 +80,7 @@ class AppView extends WatchUi.View {
         }
         currentSlot = -1;
         currentImage = null;
+        if (builder != null && !isBuildCurrent()) { dropBuild(); }
         loadCurrent();
 
         // Only prefetch from the service when it is actually the source. With on-device
@@ -177,8 +180,22 @@ class AppView extends WatchUi.View {
         if (text == null) { return; }
 
         generateFor = slot;
+        generateText = text;
         builder = new QrBuilder(text);
         resumeGeneration();
+    }
+
+    //! False once the slot being built holds something else, or codes are no longer built here.
+    function isBuildCurrent() as Boolean {
+        var text = CodeStore.getText(generateFor);
+        return CodeGeneration.enabled() && text != null && text.equals(generateText)
+            && !CodeStore.isBarcode(generateFor);
+    }
+
+    function dropBuild() as Void {
+        stopGeneration();
+        builder = null;
+        generateFor = -1;
     }
 
     //! Start the timer that drives `builder`, if there is anything to build. 50 ms is the shortest
@@ -204,11 +221,15 @@ class AppView extends WatchUi.View {
         }
         if (!work.advance()) { return; }
 
-        stopGeneration();
         var slot = generateFor;
         var succeeded = !work.failed && work.matrix != null;
-        builder = null;
-        generateFor = -1;
+        var current = isBuildCurrent();
+        dropBuild();
+        if (!current) {
+            // Caching this would file it under the slot's new code.
+            onCodesChanged();
+            return;
+        }
 
         if (succeeded) {
             CodeStore.putMatrix(slot, work.matrix as QrMatrix);
