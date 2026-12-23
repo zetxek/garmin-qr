@@ -222,3 +222,18 @@ function aCodeWithoutRoomIsKeptUntilThereIsSome(logger as Test.Logger) as Boolea
     Test.assertEqualMessage(CodeStore.count(), CodeStore.MAX_CODES, "and the next start changes nothing");
     return true;
 }
+
+//! More codes can be waiting than there are slots. Making room for one must not drop the rest.
+(:test)
+function everyKeptCodeSurvivesAPartialImport(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    var kept = [] as Array<Dictionary>;
+    for (var i = 0; i < 25; i++) { kept.add(TestSupport.legacyEntry("", "kept-" + i, "0")); }
+    CodeStore.keepForLater(kept);
+
+    CodeStore.importKeptCodes();
+
+    Test.assertEqualMessage(CodeStore.count(), CodeStore.MAX_CODES, "every slot is used");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 5, "and the other five still wait");
+    return true;
+}

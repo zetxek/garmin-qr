@@ -592,7 +592,7 @@ module CodeStore {
         if (!(raw instanceof Array)) { return [] as Array<Dictionary>; }
 
         var entries = [] as Array<Dictionary>;
-        for (var i = 0; i < raw.size() && entries.size() < MAX_CODES; i++) {
+        for (var i = 0; i < raw.size(); i++) {
             // `Properties.ValueType` (raw's element type) does not include Dictionary, even
             // though a `codesList` entry always is one. Cast to Object? so `instanceof Dictionary`
             // narrows normally instead of being seen as statically impossible, which is what made
@@ -613,7 +613,7 @@ module CodeStore {
     }
 
     //! Make Storage hold exactly what `codesList` does, if it holds anything. Returns the entries
-    //! that could not be saved because Storage is full.
+    //! that could not be saved: Storage is full, or there are more of them than slots.
     function adoptLegacyList() as Array<Dictionary> {
         var unsaved = [] as Array<Dictionary>;
         var entries = readLegacyList();
