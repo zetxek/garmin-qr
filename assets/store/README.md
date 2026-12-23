@@ -14,6 +14,8 @@ Upload these in the developer portal (Edit App Details). All were checked agains
 The cover/icon follows Garmin's brand guidelines: solid non-black background, 10 px or more of padding,
 no text, no Garmin marks.
 
+The description and release notes are in [listing.md](listing.md).
+
 ## Regenerating
 
 Everything is built by `scripts/make-store-assets.py` from simulator captures of the fenix 8 43mm

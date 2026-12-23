@@ -1,28 +1,128 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <resources xmlns:iq="http://www.garmin.com/xml/connectiq">
     <settings>
-        <!-- Must stay in step with CodeStore.MAX_CODES. -->
-        <setting propertyKey="@Properties.codesList" title="@Strings.codesTitle" maxLength="20">
-            <setting title="@Strings.codeType" type="string">
-                <settingConfig id="code_$index_type" type="list">
-                    <listEntry value="0">@Strings.QR</listEntry>
-                    <listEntry value="1">@Strings.barcode</listEntry>
-                </settingConfig>
-            </setting>
-            <setting title="@Strings.codeTitle" type="string">
-                <settingConfig id="code_$index_title" type="alphanumeric"/>
-            </setting>
-            <setting title="@Strings.codeText" type="string">
-                <settingConfig id="code_$index_text" type="alphanumeric" required="true" maxLength="256"/>
-            </setting>
-
-            <defaults>
-                <entry>
-                    <default id="code_$index_type">0</default>
-                    <default id="code_$index_title"></default>
-                    <default id="code_$index_text"></default>
-                </entry>
-            </defaults>
+        <!-- Plain settings on purpose, one set per code. Garmin's phone app loses settings kept in
+             an array or a group while telling the user they were saved. The number of codes must
+             stay in step with CodeStore.PHONE_CODES. -->
+        <setting propertyKey="@Properties.code1Text" title="@Strings.code1Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code1Title" title="@Strings.code1Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code1Type" title="@Strings.code1Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code2Text" title="@Strings.code2Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code2Title" title="@Strings.code2Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code2Type" title="@Strings.code2Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code3Text" title="@Strings.code3Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code3Title" title="@Strings.code3Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code3Type" title="@Strings.code3Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code4Text" title="@Strings.code4Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code4Title" title="@Strings.code4Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code4Type" title="@Strings.code4Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code5Text" title="@Strings.code5Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code5Title" title="@Strings.code5Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code5Type" title="@Strings.code5Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code6Text" title="@Strings.code6Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code6Title" title="@Strings.code6Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code6Type" title="@Strings.code6Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code7Text" title="@Strings.code7Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code7Title" title="@Strings.code7Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code7Type" title="@Strings.code7Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code8Text" title="@Strings.code8Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code8Title" title="@Strings.code8Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code8Type" title="@Strings.code8Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code9Text" title="@Strings.code9Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code9Title" title="@Strings.code9Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code9Type" title="@Strings.code9Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
+        </setting>
+        <setting propertyKey="@Properties.code10Text" title="@Strings.code10Text">
+            <settingConfig type="alphanumeric" required="false" maxLength="256" />
+        </setting>
+        <setting propertyKey="@Properties.code10Title" title="@Strings.code10Title">
+            <settingConfig type="alphanumeric" required="false" />
+        </setting>
+        <setting propertyKey="@Properties.code10Type" title="@Strings.code10Type">
+            <settingConfig type="list">
+                <listEntry value="0">@Strings.QR</listEntry>
+                <listEntry value="1">@Strings.barcode</listEntry>
+            </settingConfig>
         </setting>
         <setting propertyKey="@Properties.keepScreenOn" title="@Strings.keepScreenOnTitle">
             <settingConfig type="boolean" />

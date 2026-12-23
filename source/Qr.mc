@@ -5,6 +5,9 @@ import Toybox.Lang;
 class QrMatrix {
     public var size as Number;
     public var modules as ByteArray;
+    //! The dark modules of a large symbol as horizontal runs, three bytes each: row, column and
+    //! length. Finding the runs while drawing costs more than the strictest watchdog allows.
+    public var runs as ByteArray?;
 
     function initialize(side as Number) {
         size = side;
@@ -35,7 +38,9 @@ class QrMatrix {
 //!
 //! The tables are the standard ones and are checked against reference output from
 //! github.com/skip2/go-qrcode, the library the server-side generator uses.
-(:glance)
+//!
+//! App only: the glance draws matrices the app has cached and never builds one.
+(:app)
 module Qr {
 
     const MAX_VERSION = 12;
@@ -95,21 +100,13 @@ module Qr {
     //! As `encode`, but with the mask forced. Any mask produces a valid symbol -- the choice is
     //! recorded in the format bits -- so this exists to let tests compare against a reference
     //! encoder's output without depending on both picking the same mask.
+    //!
+    //! Runs `QrBuilder` to the end in one go, so what the tests check is what ships.
     function encodeWithMask(text as String, forcedMask as Number) as QrMatrix? {
-        var utf8 = text.toUtf8Array();
-        var length = utf8.size();
-        // toUtf8Array can append a null terminator; it is not part of the payload.
-        while (length > 0 && utf8[length - 1] == 0) { length--; }
-        if (length == 0) { return null; }
-
-        var data = new [length]b;
-        for (var i = 0; i < length; i++) { data[i] = utf8[i] & 0xFF; }
-
-        var version = chooseVersion(data.size());
-        if (version < 0) { return null; }
-
-        var codewords = buildCodewords(data, version);
-        return buildMatrix(codewords, version, forcedMask);
+        var builder = new QrBuilder(text);
+        builder.forcedMask = forcedMask;
+        while (!builder.advance()) {}
+        return builder.failed ? null : builder.matrix;
     }
 
     //! The smallest version whose data capacity holds `byteCount`, or -1 if none does.
@@ -129,59 +126,69 @@ module Qr {
 
     // ------------------------------------------------------------------ data encoding
 
-    //! Mode indicator, length, payload, terminator, padding, then error correction, interleaved
-    //! into the final codeword stream.
-    function buildCodewords(data as ByteArray, version as Number) as ByteArray {
-        var spec = VERSIONS[version - 1] as Array;
-        var totalData = spec[0] as Number;
-        var ecPerBlock = spec[1] as Number;
-
-        var bits = new BitWriter();
-        bits.write(MODE_BYTE, 4);
-        bits.write(data.size(), countBits(version));
-        for (var i = 0; i < data.size(); i++) {
-            bits.write(data[i], 8);
+    //! Mode indicator, length, payload, terminator and padding.
+    //!
+    //! In byte mode the 4-bit mode indicator shifts everything after it by half a byte, so each
+    //! codeword is the low half of one byte and the high half of the next. The four bits left at
+    //! the end are followed by the four-bit terminator, which `chooseVersion` always leaves room
+    //! for.
+    function dataCodewords(data as ByteArray, version as Number) as ByteArray {
+        var total = (VERSIONS[version - 1] as Array)[0] as Number;
+        var count = data.size();
+        var out = new [total]b;
+        var at = 0;
+        if (countBits(version) == 16) {
+            out[at] = (MODE_BYTE << 4) | (count >> 12);
+            at++;
+            out[at] = (count >> 4) & 0xFF;
+        } else {
+            out[at] = (MODE_BYTE << 4) | (count >> 4);
         }
+        at++;
 
-        // Terminator: up to four zero bits, fewer if the capacity is nearly full.
-        var capacityBits = totalData * 8;
-        var terminator = capacityBits - bits.length;
-        if (terminator > 4) { terminator = 4; }
-        if (terminator > 0) { bits.write(0, terminator); }
-        bits.padToByte();
+        var carry = count & 0x0F;
+        for (var i = 0; i < count; i++) {
+            var value = data[i];
+            out[at] = (carry << 4) | (value >> 4);
+            carry = value & 0x0F;
+            at++;
+        }
+        out[at] = carry << 4;
+        at++;
 
         // Alternating pad bytes until the data capacity is full.
-        var pad = [0xEC, 0x11] as Array<Number>;
-        var padIndex = 0;
-        while (bits.length < capacityBits) {
-            bits.write(pad[padIndex], 8);
-            padIndex = (padIndex + 1) % 2;
+        var pad = 0xEC;
+        while (at < total) {
+            out[at] = pad;
+            pad = pad == 0xEC ? 0x11 : 0xEC;
+            at++;
         }
-
-        return interleave(bits.bytes(), spec, ecPerBlock);
+        return out;
     }
 
-    //! Split the data into its blocks, append each block's error correction, then interleave
-    //! both -- data codewords first, taking one from each block in turn, then EC the same way.
-    function interleave(data as ByteArray, spec as Array, ecPerBlock as Number) as ByteArray {
-        var groups = [[spec[2] as Number, spec[3] as Number], [spec[4] as Number, spec[5] as Number]];
-
+    //! Split the data codewords into the blocks error correction is computed over.
+    function splitBlocks(data as ByteArray, version as Number) as Array<ByteArray> {
+        var spec = VERSIONS[version - 1] as Array;
         var blocks = [] as Array<ByteArray>;
-        var ecBlocks = [] as Array<ByteArray>;
         var at = 0;
-        var longest = 0;
-        for (var g = 0; g < 2; g++) {
-            var count = (groups[g] as Array)[0] as Number;
-            var length = (groups[g] as Array)[1] as Number;
+        for (var g = 2; g <= 4; g += 2) {
+            var count = spec[g] as Number;
+            var length = spec[g + 1] as Number;
             for (var b = 0; b < count; b++) {
-                var block = data.slice(at, at + length);
+                blocks.add(data.slice(at, at + length));
                 at += length;
-                blocks.add(block);
-                ecBlocks.add(ReedSolomon.encode(block, ecPerBlock));
-                if (length > longest) { longest = length; }
             }
         }
+        return blocks;
+    }
 
+    //! Interleave the blocks: data codewords first, taking one from each block in turn, then the
+    //! error correction the same way.
+    function interleave(
+        blocks as Array<ByteArray>, ecBlocks as Array<ByteArray>, ecPerBlock as Number
+    ) as ByteArray {
+        // Blocks of the second group are one longer than those of the first, so the last is longest.
+        var longest = (blocks[blocks.size() - 1] as ByteArray).size();
         var out = new [0]b;
         for (var i = 0; i < longest; i++) {
             for (var b = 0; b < blocks.size(); b++) {
@@ -199,11 +206,10 @@ module Qr {
 
     // ------------------------------------------------------------------ matrix
 
-    function buildMatrix(codewords as ByteArray, version as Number, forcedMask as Number) as QrMatrix {
-        var size = 17 + (4 * version);
-        var matrix = new QrMatrix(size);
-        var reserved = new [size * size]b;
-
+    //! Everything in the symbol that does not depend on the payload. `reserved` marks the modules
+    //! data must not be placed on.
+    function drawPatterns(matrix as QrMatrix, reserved as ByteArray, version as Number) as Void {
+        var size = matrix.size;
         drawFinder(matrix, reserved, 0, 0);
         drawFinder(matrix, reserved, size - 7, 0);
         drawFinder(matrix, reserved, 0, size - 7);
@@ -214,14 +220,7 @@ module Qr {
         // The dark module is always just above the bottom-left format area.
         matrix.set(8, size - 8, 1);
         reserved[(size - 8) * size + 8] = 1;
-
-        placeData(matrix, reserved, codewords, size);
         if (version >= 7) { drawVersion(matrix, size, version); }
-
-        var mask = forcedMask >= 0 ? forcedMask : chooseMask(matrix, reserved, size);
-        applyMask(matrix, reserved, size, mask);
-        drawFormat(matrix, size, mask);
-        return matrix;
     }
 
     function drawFinder(matrix as QrMatrix, reserved as ByteArray, ox as Number, oy as Number) as Void {
@@ -296,32 +295,6 @@ module Qr {
         }
     }
 
-    //! Data is placed in two-module-wide columns, right to left, alternating upwards and
-    //! downwards, skipping the vertical timing pattern at column 6.
-    function placeData(matrix as QrMatrix, reserved as ByteArray, codewords as ByteArray, size as Number) as Void {
-        var bitIndex = 0;
-        var totalBits = codewords.size() * 8;
-        var upward = true;
-
-        for (var right = size - 1; right >= 1; right -= 2) {
-            if (right == 6) { right = 5; }  // column 6 is the timing pattern
-            for (var step = 0; step < size; step++) {
-                var y = upward ? (size - 1 - step) : step;
-                for (var c = 0; c < 2; c++) {
-                    var x = right - c;
-                    if (reserved[y * size + x] == 1) { continue; }
-                    var bit = 0;
-                    if (bitIndex < totalBits) {
-                        bit = (codewords[bitIndex / 8] >> (7 - (bitIndex % 8))) & 1;
-                        bitIndex++;
-                    }
-                    matrix.set(x, y, bit);
-                }
-            }
-            upward = !upward;
-        }
-    }
-
     // ------------------------------------------------------------------ masking
 
     function maskAt(mask as Number, x as Number, y as Number) as Boolean {
@@ -335,55 +308,6 @@ module Qr {
             case 6: return (((y * x) % 2) + ((y * x) % 3)) % 2 == 0;
             default: return (((y + x) % 2) + ((y * x) % 3)) % 2 == 0;
         }
-    }
-
-    function applyMask(matrix as QrMatrix, reserved as ByteArray, size as Number, mask as Number) as Void {
-        for (var y = 0; y < size; y++) {
-            for (var x = 0; x < size; x++) {
-                if (reserved[y * size + x] == 1) { continue; }
-                if (maskAt(mask, x, y)) {
-                    matrix.set(x, y, matrix.get(x, y) == 1 ? 0 : 1);
-                }
-            }
-        }
-    }
-
-    //! Try all eight masks and keep the one the standard's penalty rules like best.
-    //!
-    //! This runs inside the app's startup slice, so it has to stay well inside the Connect IQ
-    //! watchdog. Two things make it affordable: each candidate is rendered once into a flat
-    //! scratch buffer rather than mutating and un-mutating the matrix, and the penalty rules
-    //! index that buffer directly instead of going through accessors -- a method call per module
-    //! across eight candidates was the whole cost, and it tripped the watchdog before a single
-    //! code could be drawn.
-    //!
-    //! The mask is recorded in the format information, so any choice decodes; this only affects
-    //! how easy the symbol is for a scanner to read.
-    function chooseMask(matrix as QrMatrix, reserved as ByteArray, size as Number) as Number {
-        var best = 0;
-        var bestPenalty = -1;
-        var scratch = new [size * size]b;
-        var base = matrix.modules;
-
-        for (var mask = 0; mask < 8; mask++) {
-            var i = 0;
-            for (var y = 0; y < size; y++) {
-                for (var x = 0; x < size; x++) {
-                    var v = base[i];
-                    if (reserved[i] == 0 && maskAt(mask, x, y)) { v = v == 1 ? 0 : 1; }
-                    scratch[i] = v;
-                    i++;
-                }
-            }
-            writeFormatInto(scratch, size, mask);
-
-            var penalty = penaltyFor(scratch, size);
-            if (bestPenalty < 0 || penalty < bestPenalty) {
-                bestPenalty = penalty;
-                best = mask;
-            }
-        }
-        return best;
     }
 
     //! Format bits are part of what a scanner sees, so a candidate is scored with them present.
@@ -411,124 +335,7 @@ module Qr {
         }
     }
 
-    function penaltyFor(m as ByteArray, size as Number) as Number {
-        return penaltyRuns(m, size) + penaltyBlocks(m, size)
-            + penaltyFinderLike(m, size) + penaltyBalance(m, size);
-    }
-
-    //! Rule 1: five or more same-coloured modules in a row or column.
-    function penaltyRuns(m as ByteArray, size as Number) as Number {
-        var penalty = 0;
-        for (var line = 0; line < size; line++) {
-            var rowBase = line * size;
-            var runH = 1;
-            var runV = 1;
-            var lastH = m[rowBase];
-            var lastV = m[line];
-            for (var i = 1; i < size; i++) {
-                var h = m[rowBase + i];
-                if (h == lastH) {
-                    runH++;
-                    if (runH == 5) { penalty += 3; } else if (runH > 5) { penalty++; }
-                } else {
-                    runH = 1;
-                    lastH = h;
-                }
-
-                var v = m[i * size + line];
-                if (v == lastV) {
-                    runV++;
-                    if (runV == 5) { penalty += 3; } else if (runV > 5) { penalty++; }
-                } else {
-                    runV = 1;
-                    lastV = v;
-                }
-            }
-        }
-        return penalty;
-    }
-
-    //! Rule 2: every 2x2 block of one colour.
-    function penaltyBlocks(m as ByteArray, size as Number) as Number {
-        var penalty = 0;
-        for (var y = 0; y < size - 1; y++) {
-            var row = y * size;
-            var next = row + size;
-            for (var x = 0; x < size - 1; x++) {
-                var v = m[row + x];
-                if (v == m[row + x + 1] && v == m[next + x] && v == m[next + x + 1]) {
-                    penalty += 3;
-                }
-            }
-        }
-        return penalty;
-    }
-
-    //! Rule 3: a 1011101 finder-like run with four light modules on one side, which a scanner
-    //! could mistake for a real finder. Tracked as a rolling 11-bit window so each module is
-    //! read once per direction.
-    function penaltyFinderLike(m as ByteArray, size as Number) as Number {
-        var penalty = 0;
-        var forward = 0x5D0;   // 10111010000
-        var backward = 0x05D;  // 00001011101
-        var mask11 = 0x7FF;
-
-        for (var line = 0; line < size; line++) {
-            var rowBase = line * size;
-            var windowH = 0;
-            var windowV = 0;
-            for (var i = 0; i < size; i++) {
-                windowH = ((windowH << 1) | m[rowBase + i]) & mask11;
-                windowV = ((windowV << 1) | m[i * size + line]) & mask11;
-                if (i >= 10) {
-                    if (windowH == forward || windowH == backward) { penalty += 40; }
-                    if (windowV == forward || windowV == backward) { penalty += 40; }
-                }
-            }
-        }
-        return penalty;
-    }
-
-    //! Rule 4: how far the proportion of dark modules strays from half.
-    function penaltyBalance(m as ByteArray, size as Number) as Number {
-        var dark = 0;
-        var total = size * size;
-        for (var i = 0; i < total; i++) {
-            if (m[i] == 1) { dark++; }
-        }
-        var percent = (dark * 100) / total;
-        var deviation = percent > 50 ? percent - 50 : 50 - percent;
-        return (deviation / 5) * 10;
-    }
-
-    // ------------------------------------------------------------------ format and version
-
-    function drawFormat(matrix as QrMatrix, size as Number, mask as Number) as Void {
-        var bits = FORMAT_INFO[mask] as Number;
-        for (var i = 0; i < 15; i++) {
-            var bit = (bits >> i) & 1;
-
-            // Copy around the top-left finder.
-            if (i < 6) {
-                matrix.set(8, i, bit);
-            } else if (i == 6) {
-                matrix.set(8, 7, bit);
-            } else if (i == 7) {
-                matrix.set(8, 8, bit);
-            } else if (i == 8) {
-                matrix.set(7, 8, bit);
-            } else {
-                matrix.set(14 - i, 8, bit);
-            }
-
-            // Duplicate copy split between the other two finders.
-            if (i < 8) {
-                matrix.set(size - 1 - i, 8, bit);
-            } else {
-                matrix.set(8, size - 15 + i, bit);
-            }
-        }
-    }
+    // ------------------------------------------------------------------ version
 
     function drawVersion(matrix as QrMatrix, size as Number, version as Number) as Void {
         var bits = VERSION_INFO[version - 7] as Number;
@@ -542,38 +349,6 @@ module Qr {
     }
 }
 
-//! Collects bits MSB-first into whole bytes.
-(:glance)
-class BitWriter {
-    public var length as Number = 0;
-    private var buffer as ByteArray;
-    private var current as Number = 0;
-
-    function initialize() {
-        buffer = new [0]b;
-    }
-
-    function write(value as Number, bitCount as Number) as Void {
-        for (var i = bitCount - 1; i >= 0; i--) {
-            var bit = (value >> i) & 1;
-            current = (current << 1) | bit;
-            length++;
-            if (length % 8 == 0) {
-                buffer.add(current & 0xFF);
-                current = 0;
-            }
-        }
-    }
-
-    function padToByte() as Void {
-        while (length % 8 != 0) { write(0, 1); }
-    }
-
-    function bytes() as ByteArray {
-        return buffer;
-    }
-}
-
 //! Reed-Solomon error correction over GF(256) with the QR primitive polynomial 0x11D.
 //!
 //! Multiplication goes through log/antilog tables. The bit-by-bit carry-less version is easier
@@ -583,7 +358,7 @@ class BitWriter {
 //!
 //! Checked against the worked example in the QR specification; an earlier attempt produced
 //! plausible-looking but wrong codewords, which only a known vector caught.
-(:glance)
+(:app)
 module ReedSolomon {
 
     var expTable as ByteArray or Null = null;
@@ -636,19 +411,26 @@ module ReedSolomon {
 
     //! `ecCount` error-correction codewords for `data`.
     function encode(data as ByteArray, ecCount as Number) as ByteArray {
+        return encodeWith(data, divisor(ecCount));
+    }
+
+    //! As `encode`, with the divisor already computed: every block of a symbol uses the same one.
+    function encodeWith(data as ByteArray, div as ByteArray) as ByteArray {
         ensureTables();
         var exp = expTable as ByteArray;
         var log = logTable as ByteArray;
-        var div = divisor(ecCount);
-        var result = new [ecCount]b;
+        var last = div.size() - 1;
+        var result = new [last + 1]b;
 
         for (var d = 0; d < data.size(); d++) {
             var factor = data[d] ^ result[0];
-            for (var i = 0; i < ecCount - 1; i++) { result[i] = result[i + 1]; }
-            result[ecCount - 1] = 0;
+            for (var i = 0; i < last; i++) { result[i] = result[i + 1]; }
+            result[last] = 0;
             if (factor != 0) {
                 var logFactor = log[factor];
-                for (var i = 0; i < ecCount; i++) {
+                for (var i = 0; i <= last; i++) {
+                    // No divisor coefficient is zero at the block sizes in use, but log(0) is
+                    // undefined, so do not rely on it.
                     var c = div[i];
                     if (c != 0) { result[i] = result[i] ^ exp[log[c] + logFactor]; }
                 }
@@ -660,24 +442,69 @@ module ReedSolomon {
 
 //! Builds a QR code a slice at a time.
 //!
-//! Connect IQ runs a watchdog that kills any single execution slice that takes too long, and a
-//! whole QR -- Reed-Solomon, data placement, then scoring eight mask candidates -- is well past
-//! it even after optimisation. `Qr.encode` is still the right call from a test, where no
-//! watchdog applies; on a device the work is spread across timer ticks by calling `advance()`
-//! until it returns true.
+//! Connect IQ kills an app that runs too many bytecodes without returning to the system. The
+//! limit is 240,000 on most watches this app supports and 120,000 on the Forerunner 255 and 255S.
+//! What a QR costs grows with its area, so no step may cover a whole symbol: scoring a single mask
+//! in one slice was fine for "hello" and killed the app on an ordinary web address, leaving
+//! "Generating code..." followed by the Connect IQ error screen.
+//!
+//! So every step does a bounded number of modules, whatever the size of the symbol, and
+//! `advance()` is called from a timer until it returns true. `scripts/watchdog-test.sh` runs the
+//! app on the strictest watch with the longest code it accepts.
 (:app)
 class QrBuilder {
 
+    //! Modules handled per slice, by what each step costs per module.
+    const PLACE_MODULES = 1200;
+    const RENDER_MODULES = 1800;
+    const SCORE_MODULES = 600;
+
+    const STEP_DATA = 0;
+    const STEP_EC = 1;
+    const STEP_PATTERNS = 2;
+    const STEP_PLACE = 3;
+    const STEP_RENDER = 4;
+    const STEP_SCORE = 5;
+    const STEP_RUNS = 6;
+    const STEP_DONE = 7;
+
+    //! From this size on (version 9) the symbol comes with its runs. Smaller ones are cheap
+    //! enough to draw straight from the modules.
+    const RUNS_FROM_SIZE = 53;
+
     public var matrix as QrMatrix?;
     public var failed as Boolean = false;
+    //! 0-7 to use that mask, or -1 to choose the best. Set before the first `advance()`.
+    public var forcedMask as Number = -1;
 
     private var text as String;
-    private var version as Number = -1;
-    private var reserved as ByteArray?;
-    private var scratch as ByteArray?;
-    private var size as Number = 0;
     private var step as Number = 0;
-    private var bestMask as Number = 0;
+    private var version as Number = -1;
+    private var size as Number = 0;
+
+    private var blocks as Array<ByteArray> = [] as Array<ByteArray>;
+    private var ecBlocks as Array<ByteArray> = [] as Array<ByteArray>;
+    private var divisor as ByteArray = []b;
+    private var codewords as ByteArray = []b;
+
+    //! The unmasked symbol, which modules are off limits to data, the candidate being scored and
+    //! the best candidate so far.
+    private var base as ByteArray = []b;
+    private var reserved as ByteArray = []b;
+    private var candidate as ByteArray = []b;
+    private var best as ByteArray = []b;
+
+    //! Where `placeStep` is: the right-hand column of the current pair, its direction, and the
+    //! next bit to place.
+    private var column as Number = 0;
+    private var upward as Boolean = true;
+    private var bitIndex as Number = 0;
+
+    //! Where the mask steps are.
+    private var mask as Number = 0;
+    private var line as Number = 0;
+    private var penalty as Number = 0;
+    private var dark as Number = 0;
     private var bestPenalty as Number = -1;
 
     function initialize(payload as String) {
@@ -686,96 +513,266 @@ class QrBuilder {
 
     //! Do one slice of work. Returns true when the matrix is ready (or has failed).
     function advance() as Boolean {
-        if (failed || step > 10) { return true; }
+        if (failed || step == STEP_DONE) { return true; }
 
         try {
-            if (step == 0) {
-                buildCodewordsStep();
-            } else if (step == 1) {
-                buildMatrixStep();
-            } else if (step <= 9) {
-                scoreMaskStep(step - 2);
+            if (step == STEP_DATA) {
+                dataStep();
+            } else if (step == STEP_EC) {
+                errorCorrectionStep();
+            } else if (step == STEP_PATTERNS) {
+                patternsStep();
+            } else if (step == STEP_PLACE) {
+                placeStep();
+            } else if (step == STEP_RENDER) {
+                renderStep();
+            } else if (step == STEP_SCORE) {
+                scoreStep();
             } else {
-                finishStep();
+                runsStep();
             }
         } catch (e) {
             Log.warn("[QrBuilder] generation failed: " + e.getErrorMessage());
             failed = true;
-            return true;
         }
-
-        step++;
-        return step > 10;
+        return failed || step == STEP_DONE;
     }
 
-    private var codewords as ByteArray?;
-
-    private function buildCodewordsStep() as Void {
+    private function dataStep() as Void {
         var utf8 = text.toUtf8Array();
         var length = utf8.size();
+        // toUtf8Array can append a null terminator; it is not part of the payload.
         while (length > 0 && utf8[length - 1] == 0) { length--; }
-        if (length == 0) { failed = true; return; }
+        version = length == 0 ? -1 : Qr.chooseVersion(length);
+        if (version < 0) {
+            failed = true;
+            return;
+        }
 
         var data = new [length]b;
         for (var i = 0; i < length; i++) { data[i] = utf8[i] & 0xFF; }
 
-        version = Qr.chooseVersion(length);
-        if (version < 0) { failed = true; return; }
-        codewords = Qr.buildCodewords(data, version);
-    }
-
-    private function buildMatrixStep() as Void {
         size = 17 + (4 * version);
-        var m = new QrMatrix(size);
-        var res = new [size * size]b;
-
-        Qr.drawFinder(m, res, 0, 0);
-        Qr.drawFinder(m, res, size - 7, 0);
-        Qr.drawFinder(m, res, 0, size - 7);
-        Qr.drawAlignment(m, res, version);
-        Qr.drawTiming(m, res, size);
-        Qr.reserveFormat(res, size, version);
-        m.set(8, size - 8, 1);
-        res[(size - 8) * size + 8] = 1;
-        Qr.placeData(m, res, codewords as ByteArray, size);
-        if (version >= 7) { Qr.drawVersion(m, size, version); }
-
-        matrix = m;
-        reserved = res;
-        scratch = new [size * size]b;
+        blocks = Qr.splitBlocks(Qr.dataCodewords(data, version), version);
+        divisor = ReedSolomon.divisor((Qr.VERSIONS[version - 1] as Array)[1] as Number);
+        step = STEP_EC;
     }
 
-    private function scoreMaskStep(mask as Number) as Void {
-        var m = matrix as QrMatrix;
-        var res = reserved as ByteArray;
-        var buffer = scratch as ByteArray;
-        var base = m.modules;
+    //! One block per slice.
+    private function errorCorrectionStep() as Void {
+        ecBlocks.add(ReedSolomon.encodeWith(blocks[ecBlocks.size()] as ByteArray, divisor));
+        if (ecBlocks.size() == blocks.size()) { step = STEP_PATTERNS; }
+    }
 
-        var i = 0;
-        for (var y = 0; y < size; y++) {
-            for (var x = 0; x < size; x++) {
-                var v = base[i];
-                if (res[i] == 0 && Qr.maskAt(mask, x, y)) { v = v == 1 ? 0 : 1; }
-                buffer[i] = v;
-                i++;
+    private function patternsStep() as Void {
+        codewords = Qr.interleave(blocks, ecBlocks, divisor.size());
+        blocks = [] as Array<ByteArray>;
+        ecBlocks = [] as Array<ByteArray>;
+
+        var symbol = new QrMatrix(size);
+        reserved = new [size * size]b;
+        Qr.drawPatterns(symbol, reserved, version);
+        base = symbol.modules;
+        candidate = new [size * size]b;
+        best = new [size * size]b;
+
+        column = size - 1;
+        step = STEP_PLACE;
+    }
+
+    //! Data is placed in two-module-wide columns, right to left, alternating upwards and
+    //! downwards, skipping the vertical timing pattern at column 6.
+    private function placeStep() as Void {
+        var symbol = base;
+        var taken = reserved;
+        var stream = codewords;
+        var totalBits = stream.size() * 8;
+        var bit = bitIndex;
+
+        for (var done = 0; done < PLACE_MODULES && column >= 1; done += 2 * size) {
+            if (column == 6) { column = 5; }
+            var at = (upward ? (size - 1) * size : 0) + column;
+            var stride = upward ? -size : size;
+            for (var row = 0; row < size; row++) {
+                if (taken[at] == 0 && bit < totalBits) {
+                    symbol[at] = (stream[bit / 8] >> (7 - (bit % 8))) & 1;
+                    bit++;
+                }
+                if (taken[at - 1] == 0 && bit < totalBits) {
+                    symbol[at - 1] = (stream[bit / 8] >> (7 - (bit % 8))) & 1;
+                    bit++;
+                }
+                at += stride;
             }
+            upward = !upward;
+            column -= 2;
         }
-        Qr.writeFormatInto(buffer, size, mask);
 
-        var penalty = Qr.penaltyFor(buffer, size);
+        bitIndex = bit;
+        if (column < 1) { startMask(forcedMask >= 0 ? forcedMask : 0); }
+    }
+
+    private function startMask(next as Number) as Void {
+        mask = next;
+        line = 0;
+        penalty = 0;
+        dark = 0;
+        step = STEP_RENDER;
+    }
+
+    //! Apply the current mask to some rows of the symbol, writing them to `candidate`.
+    private function renderStep() as Void {
+        var from = base;
+        var taken = reserved;
+        var to = candidate;
+        var at = line * size;
+
+        for (var done = 0; done < RENDER_MODULES && line < size; done += size) {
+            // Every mask repeats every six columns.
+            var pattern = new [6]b;
+            for (var i = 0; i < 6; i++) { pattern[i] = Qr.maskAt(mask, i, line) ? 1 : 0; }
+
+            var phase = 0;
+            for (var x = 0; x < size; x++) {
+                to[at] = taken[at] == 0 ? from[at] ^ pattern[phase] : from[at];
+                at++;
+                phase++;
+                if (phase == 6) { phase = 0; }
+            }
+            line++;
+        }
+        if (line < size) { return; }
+
+        Qr.writeFormatInto(candidate, size, mask);
+        if (forcedMask >= 0) {
+            best = candidate;
+            finish();
+            return;
+        }
+        line = 0;
+        step = STEP_SCORE;
+    }
+
+    //! Score some lines of the candidate by the standard's four penalty rules, reading a row and
+    //! the matching column together so each module is visited once per direction:
+    //!
+    //!  1. five or more same-coloured modules in a run
+    //!  2. every 2x2 block of one colour
+    //!  3. a 1011101 finder-like run with four light modules on one side, which a scanner could
+    //!     mistake for a real finder, tracked as a rolling 11-bit window
+    //!  4. how far the proportion of dark modules strays from half
+    //!
+    //! The mask is recorded in the format information, so any choice decodes; this only affects
+    //! how easy the symbol is for a scanner to read.
+    private function scoreStep() as Void {
+        var m = candidate;
+        var total = penalty;
+        var darkCount = dark;
+
+        for (var done = 0; done < SCORE_MODULES && line < size; done += size) {
+            var across = line * size;
+            var down = line;
+            var hasNext = line < size - 1;
+            var lastH = -1;
+            var lastV = -1;
+            var lastBelow = -1;
+            var runH = 0;
+            var runV = 0;
+            var windowH = 0;
+            var windowV = 0;
+
+            for (var i = 0; i < size; i++) {
+                var h = m[across];
+                var v = m[down];
+                darkCount += h;
+
+                if (hasNext) {
+                    var below = m[across + size];
+                    if (h == below && h == lastH && h == lastBelow) { total += 3; }
+                    lastBelow = below;
+                }
+
+                if (h == lastH) {
+                    runH++;
+                    if (runH == 5) { total += 3; } else if (runH > 5) { total++; }
+                } else {
+                    runH = 1;
+                    lastH = h;
+                }
+                if (v == lastV) {
+                    runV++;
+                    if (runV == 5) { total += 3; } else if (runV > 5) { total++; }
+                } else {
+                    runV = 1;
+                    lastV = v;
+                }
+
+                // 10111010000 and 00001011101.
+                windowH = ((windowH << 1) | h) & 0x7FF;
+                windowV = ((windowV << 1) | v) & 0x7FF;
+                if (i >= 10) {
+                    if (windowH == 0x5D0 || windowH == 0x05D) { total += 40; }
+                    if (windowV == 0x5D0 || windowV == 0x05D) { total += 40; }
+                }
+
+                across++;
+                down += size;
+            }
+            line++;
+        }
+
+        penalty = total;
+        dark = darkCount;
+        if (line < size) { return; }
+
+        var percent = (dark * 100) / (size * size);
+        var deviation = percent > 50 ? percent - 50 : 50 - percent;
+        penalty += (deviation / 5) * 10;
+
         if (bestPenalty < 0 || penalty < bestPenalty) {
             bestPenalty = penalty;
-            bestMask = mask;
+            // Swap rather than copy: the old best becomes the next candidate's buffer.
+            var previous = best;
+            best = candidate;
+            candidate = previous;
         }
+        if (mask < 7) { startMask(mask + 1); } else { finish(); }
     }
 
-    private function finishStep() as Void {
-        var m = matrix as QrMatrix;
-        Qr.applyMask(m, reserved as ByteArray, size, bestMask);
-        Qr.drawFormat(m, size, bestMask);
-        // The scratch buffers are the biggest allocation here; let them go.
-        scratch = null;
-        reserved = null;
-        codewords = null;
+    private function finish() as Void {
+        var symbol = new QrMatrix(size);
+        symbol.modules = best;
+        matrix = symbol;
+        // The working buffers are the biggest allocation here; let them go.
+        base = []b;
+        reserved = []b;
+        candidate = []b;
+        codewords = []b;
+        line = 0;
+        step = size >= RUNS_FROM_SIZE ? STEP_RUNS : STEP_DONE;
+    }
+
+    //! Collect the runs of dark modules, some rows at a time.
+    private function runsStep() as Void {
+        var symbol = matrix as QrMatrix;
+        var modules = symbol.modules;
+        var runs = symbol.runs;
+        if (runs == null) { runs = new [0]b; }
+
+        for (var done = 0; done < RENDER_MODULES && line < size; done += size) {
+            var at = line * size;
+            var x = 0;
+            while (x < size) {
+                if (modules[at + x] == 0) { x++; continue; }
+                var start = x;
+                while (x < size && modules[at + x] == 1) { x++; }
+                runs.add(line);
+                runs.add(start);
+                runs.add(x - start);
+            }
+            line++;
+        }
+        symbol.runs = runs;
+        if (line == size) { step = STEP_DONE; }
     }
 }

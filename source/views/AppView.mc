@@ -31,6 +31,8 @@ class AppView extends WatchUi.View {
     var generateTimer as Timer.Timer?;
     var generateFor as Number = -1;
     var builder as QrBuilder?;
+    //! True while the timer is driving `builder`.
+    var generating as Boolean = false;
     var emptyLayoutShown as Boolean;
 
     function initialize() {
@@ -51,6 +53,9 @@ class AppView extends WatchUi.View {
 
     function onShow() as Void {
         applyScreenTimeout();
+        // `onHide` stops the timer, so a code still being built when the menu was opened would
+        // otherwise sit on "Generating code..." until the app was restarted.
+        resumeGeneration();
         if (serviceIsInUse()) {
             Connectivity.get().start();
             ImageService.get().pump();
@@ -173,8 +178,16 @@ class AppView extends WatchUi.View {
 
         generateFor = slot;
         builder = new QrBuilder(text);
+        resumeGeneration();
+    }
+
+    //! Start the timer that drives `builder`, if there is anything to build. 50 ms is the shortest
+    //! interval Connect IQ accepts.
+    function resumeGeneration() as Void {
+        if (builder == null) { return; }
         if (generateTimer == null) { generateTimer = new Timer.Timer(); }
-        generateTimer.start(method(:onGenerateTick), 20, true);
+        generateTimer.start(method(:onGenerateTick), 50, true);
+        generating = true;
     }
 
     //! One slice of generation. The watchdog kills any slice that runs too long, so the work is
@@ -222,6 +235,7 @@ class AppView extends WatchUi.View {
 
     function stopGeneration() as Void {
         if (generateTimer != null) { generateTimer.stop(); }
+        generating = false;
     }
 
     function applyScreenTimeout() as Void {

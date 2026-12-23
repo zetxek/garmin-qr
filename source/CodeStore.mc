@@ -9,9 +9,11 @@ import Toybox.WatchUi;
 //!
 //!  * `Storage` is the app's own key/value store. It is fast, it survives restarts and it is
 //!    the store the app reads from at runtime.
-//!  * `Application.Properties["codesList"]` is the array behind the Connect IQ settings editor.
-//!    Its shape is dictated by `resources/settings.xml`; writing anything that does not match
-//!    that schema makes the phone-side editor fail to save (issue #30).
+//!  * `Application.Properties` is what the Connect IQ settings editor on the phone shows: a text,
+//!    a title and a type for each of the first `PHONE_CODES` slots, `code1Text` being slot 0.
+//!    These are plain settings on purpose. Up to 0.7.0 they were one array setting, `codesList`,
+//!    and Garmin's phone app is known to lose array settings while reporting success, which was
+//!    behind most of the app's one-star reviews. Do not bring the array back.
 //!
 //! Storage key names are unchanged from 0.0.22 so that upgrading does not lose a user's codes.
 //!
@@ -25,8 +27,14 @@ module CodeStore {
     const TYPE_QR = "0";
     const TYPE_BARCODE = "1";
 
-    //! Keys of a `codesList` entry. These must match `resources/settings.xml` exactly,
-    //! and nothing else may be written into an entry.
+    //! How many slots can be edited from the phone. Slots past this exist only on the watch.
+    //! Must stay in step with `resources/settings.xml` and `resources/drawables/properties.xml`.
+    const PHONE_CODES = 10;
+
+    //! Set in Storage while a write to the phone's settings has failed and still has to be redone.
+    const PUBLISH_PENDING = "phonePublishPending";
+
+    //! The array setting used up to 0.7.0, and the keys of its entries. Only `Migration` reads it.
     const PROP_CODES = "codesList";
     const PROP_TEXT = "code_$index_text";
     const PROP_TITLE = "code_$index_title";
@@ -325,6 +333,7 @@ module CodeStore {
     //! one. The app populates this cache; the glance only consumes it.
     function matrixKey(slot as Number) as String { return "qr_matrix_" + slot; }
     function matrixSizeKey(slot as Number) as String { return "qr_matrix_size_" + slot; }
+    function matrixRunsKey(slot as Number) as String { return "qr_matrix_runs_" + slot; }
     function barsKey(slot as Number) as String { return "code_bars_" + slot; }
     function generatedMetaTextKey(slot as Number) as String { return "gen_meta_text_" + slot; }
     function generatedMetaTypeKey(slot as Number) as String { return "gen_meta_type_" + slot; }
@@ -354,6 +363,8 @@ module CodeStore {
 
         var matrix = new QrMatrix(side);
         matrix.modules = modules;
+        var runs = Storage.getValue(matrixRunsKey(slot));
+        if (runs instanceof ByteArray) { matrix.runs = runs; }
         return matrix;
     }
 
@@ -369,6 +380,11 @@ module CodeStore {
         try {
             Storage.setValue(matrixKey(slot), matrix.modules as Application.PropertyValueType);
             Storage.setValue(matrixSizeKey(slot), matrix.size);
+            if (matrix.runs != null) {
+                Storage.setValue(matrixRunsKey(slot), matrix.runs as Application.PropertyValueType);
+            } else {
+                Storage.deleteValue(matrixRunsKey(slot));
+            }
             Storage.deleteValue(barsKey(slot));
             stampGeneratedMeta(slot, text);
         } catch (e) {
@@ -384,6 +400,7 @@ module CodeStore {
             Storage.setValue(barsKey(slot), bars as Application.PropertyValueType);
             Storage.deleteValue(matrixKey(slot));
             Storage.deleteValue(matrixSizeKey(slot));
+            Storage.deleteValue(matrixRunsKey(slot));
             stampGeneratedMeta(slot, text);
         } catch (e) {
             Log.warn("[CodeStore] could not cache the generated code: " + e.getErrorMessage());
@@ -399,6 +416,7 @@ module CodeStore {
     function clearGenerated(slot as Number) as Void {
         Storage.deleteValue(matrixKey(slot));
         Storage.deleteValue(matrixSizeKey(slot));
+        Storage.deleteValue(matrixRunsKey(slot));
         Storage.deleteValue(barsKey(slot));
         Storage.deleteValue(generatedMetaTextKey(slot));
         Storage.deleteValue(generatedMetaTypeKey(slot));
@@ -406,27 +424,129 @@ module CodeStore {
 
     // ------------------------------------------------------ settings editor
 
+    function phoneTextKey(slot as Number) as String { return "code" + (slot + 1) + "Text"; }
+    function phoneTitleKey(slot as Number) as String { return "code" + (slot + 1) + "Title"; }
+    function phoneTypeKey(slot as Number) as String { return "code" + (slot + 1) + "Type"; }
+
+    function property(key as String) as Object? {
+        try {
+            return Application.Properties.getValue(key) as Object?;
+        } catch (e) {
+            Log.warn("[CodeStore] could not read " + key + ": " + e.getErrorMessage());
+            return null;
+        }
+    }
+
+    function stringProperty(key as String) as String {
+        var value = property(key);
+        return value instanceof String ? value : "";
+    }
+
+    //! The code text the phone's settings hold for a slot, or "" when that entry is empty.
+    function phoneText(slot as Number) as String { return stringProperty(phoneTextKey(slot)); }
+    function phoneTitle(slot as Number) as String { return stringProperty(phoneTitleKey(slot)); }
+    function phoneType(slot as Number) as String { return normaliseType(property(phoneTypeKey(slot))); }
+
+    function phoneHasCodes() as Boolean {
+        for (var slot = 0; slot < PHONE_CODES; slot++) {
+            if (phoneText(slot).length() > 0) { return true; }
+        }
+        return false;
+    }
+
+    //! Bring the two stores into agreement at startup.
+    //!
+    //! The app publishes every change made on the watch as it happens, so any difference left is
+    //! something the phone saved while the app was closed, and the phone wins. It is only empty
+    //! on a fresh install, and then there is nothing to adopt. The exception is a publish that
+    //! failed: the phone's settings are the stale side then.
+    function reconcile() as Void {
+        if (Storage.getValue(PUBLISH_PENDING) == null && phoneHasCodes()) {
+            adoptProperties();
+        } else {
+            publishProperties();
+        }
+    }
+
+    //! Copy the phone's settings into Storage. Returns true when anything changed.
+    //!
+    //! Called when the phone pushes new settings, and at startup. Only slots whose encoded
+    //! content actually changed lose their cached code. Slots past `PHONE_CODES` are not the
+    //! phone's to change and are left alone.
+    //!
+    //! An entry emptied on the phone deletes its code, but only while another entry still has
+    //! one. All of them empty is also what settings that were never filled in look like, and
+    //! wiping every code by mistake is worse than having to delete the last one on the watch.
+    function adoptProperties() as Boolean {
+        if (!phoneHasCodes()) { return false; }
+
+        var changed = false;
+        for (var slot = 0; slot < PHONE_CODES; slot++) {
+            var text = phoneText(slot);
+            var previousText = getText(slot);
+            if (text.length() == 0) {
+                if (previousText != null) {
+                    deleteSlot(slot);
+                    changed = true;
+                }
+                continue;
+            }
+
+            var type = phoneType(slot);
+            if (previousText == null || !previousText.equals(text) || !getType(slot).equals(type)) {
+                changed = true;
+            }
+            save(slot, phoneTitle(slot), text, type);
+        }
+        return changed;
+    }
+
+    //! Publish the first `PHONE_CODES` slots into the phone's settings, writing only what differs.
+    function publishProperties() as Void {
+        var complete = true;
+        for (var slot = 0; slot < PHONE_CODES; slot++) {
+            var text = getText(slot);
+            var type = text != null && isBarcode(slot) ? 1 : 0;
+            try {
+                publishString(phoneTextKey(slot), text != null ? text : "");
+                publishString(phoneTitleKey(slot), text != null ? getTitle(slot) : "");
+                if (!phoneType(slot).equals(type.toString())) {
+                    Application.Properties.setValue(phoneTypeKey(slot), type);
+                }
+            } catch (e) {
+                Log.warn("[CodeStore] could not publish slot " + slot + ": " + e.getErrorMessage());
+                complete = false;
+            }
+        }
+
+        // Without this, the next start would take the phone's stale settings for an edit and
+        // delete the code that could not be published.
+        if (complete) {
+            Storage.deleteValue(PUBLISH_PENDING);
+        } else {
+            Storage.setValue(PUBLISH_PENDING, true);
+        }
+    }
+
+    function publishString(key as String, value as String) as Void {
+        if (!stringProperty(key).equals(value)) { Application.Properties.setValue(key, value); }
+    }
+
+    // --------------------------------------------- settings from 0.7.0 and older
+
     //! Read `codesList` and return only entries that are well formed, in order.
     //! Malformed entries — including the `null` holes written by older releases on delete —
     //! are skipped rather than propagated.
-    function readProperties() as Array<Dictionary> {
-        var raw = null;
-        try {
-            raw = Application.Properties.getValue(PROP_CODES);
-        } catch (e) {
-            Log.warn("[CodeStore] could not read codesList: " + e.getErrorMessage());
-            return [] as Array<Dictionary>;
-        }
+    function readLegacyList() as Array<Dictionary> {
+        var raw = property(PROP_CODES);
         if (!(raw instanceof Array)) { return [] as Array<Dictionary>; }
 
         var entries = [] as Array<Dictionary>;
         for (var i = 0; i < raw.size() && entries.size() < MAX_CODES; i++) {
             // `Properties.ValueType` (raw's element type) does not include Dictionary, even
-            // though a `codesList` entry always is one -- the settings editor's per-entry
-            // group widget produces Dictionaries that the property-value type union just never
-            // documents. Cast to Object? so `instanceof Dictionary` narrows normally instead of
-            // being seen as statically impossible, which is what made the 9.x checker flag the
-            // rest of this block as unreachable and its declarations as uninitialized.
+            // though a `codesList` entry always is one. Cast to Object? so `instanceof Dictionary`
+            // narrows normally instead of being seen as statically impossible, which is what made
+            // the 9.x checker flag the rest of this block as unreachable.
             var entry = raw[i] as Object?;
             if (!(entry instanceof Dictionary)) { continue; }
             var text = entry.get(PROP_TEXT);
@@ -442,114 +562,35 @@ module CodeStore {
         return entries;
     }
 
-    //! Bring the two stores into agreement.
-    //!
-    //! Releases up to 0.0.22 arbitrated with a `System.getTimer()` "timestamp" — milliseconds
-    //! since the device powered on — so "whichever side is newer wins" compared two unrelated
-    //! clocks and picked essentially at random. The rule now follows the data flow instead:
-    //! `codesList` is what the phone last pushed, so it wins whenever it has anything in it.
-    //! It is only empty on a fresh install or when every code was added on the watch, and in
-    //! that case Storage is published to it.
-    function reconcile() as Void {
-        if (readProperties().size() > 0) {
-            adoptProperties();
-        } else {
-            publishProperties();
-        }
-    }
+    //! Make Storage hold exactly what `codesList` does, if it holds anything.
+    function adoptLegacyList() as Void {
+        var entries = readLegacyList();
+        if (entries.size() == 0) { return; }
 
-    //! Copy the settings-editor contents into Storage. Returns true when anything changed.
-    //!
-    //! Called when the phone pushes new settings, and at startup. Only slots whose encoded
-    //! content actually changed lose their cached image, so editing one code no longer forces
-    //! every other code to be downloaded again.
-    function adoptProperties() as Boolean {
-        var entries = readProperties();
-        if (entries.size() == 0) { return false; }
-
-        var changed = false;
         for (var slot = 0; slot < MAX_CODES; slot++) {
             if (slot < entries.size()) {
                 var entry = entries[slot];
-                var text = entry.get(PROP_TEXT) as String;
-                var type = entry.get(PROP_TYPE);
-                var previousText = getText(slot);
-                var previousType = getType(slot);
-                if (previousText == null || !previousText.equals(text) || !previousType.equals(type)) {
-                    changed = true;
-                }
-                save(slot, entry.get(PROP_TITLE) as String, text, type);
+                save(slot, entry.get(PROP_TITLE) as String, entry.get(PROP_TEXT) as String, entry.get(PROP_TYPE));
             } else if (getText(slot) != null) {
                 deleteSlot(slot);
-                changed = true;
             }
         }
-        return changed;
     }
 
-    //! Publish Storage into the settings editor, compacted, using only the declared keys.
-    //!
-    //! Writes nothing when the property already matches. Every write to `codesList` is a chance
-    //! to corrupt what the phone-side editor reads, so the app makes as few as possible.
-    function publishProperties() as Void {
-        var slots = occupiedSlots();
-        var list = [] as Array<Dictionary>;
-        for (var i = 0; i < slots.size(); i++) {
-            var slot = slots[i];
-            var entry = {};
-            entry.put(PROP_TYPE, getType(slot));
-            entry.put(PROP_TITLE, getTitle(slot));
-            entry.put(PROP_TEXT, getText(slot));
-            list.add(entry);
-        }
+    //! Take in codes typed into the new settings before the updated app was first opened, without
+    //! losing the codes already in those slots: they move to a free slot. With no free slot left
+    //! the code already on the watch stays.
+    function mergePhoneCodes() as Void {
+        for (var slot = 0; slot < PHONE_CODES; slot++) {
+            var text = phoneText(slot);
+            if (text.length() == 0) { continue; }
 
-        if (propertiesMatch(list)) {
-            Log.debug("[CodeStore] codesList already up to date, skipping write");
-            return;
+            var existing = getText(slot);
+            if (existing != null && !existing.equals(text)) {
+                var free = nextFreeSlot();
+                if (free < 0 || !save(free, getTitle(slot), existing, getType(slot))) { continue; }
+            }
+            save(slot, phoneTitle(slot), text, phoneType(slot));
         }
-        try {
-            Application.Properties.setValue(PROP_CODES, list as Application.PropertyValueType);
-            Log.debug("[CodeStore] published " + list.size() + " codes to codesList");
-        } catch (e) {
-            Log.warn("[CodeStore] could not write codesList: " + e.getErrorMessage());
-        }
-    }
-
-    //! True when `codesList` already holds exactly `list`, compared against the *raw* property.
-    //!
-    //! It has to be the raw property rather than `readProperties()`. Reading discards undeclared
-    //! keys and null holes, which is precisely the corruption the write exists to clear: a legacy
-    //! entry carrying `code_$index_timestamp` reads back clean, so comparing what was read
-    //! reported "already up to date", the write was skipped, and the settings editor went on
-    //! failing to save (issue #30). The key count is compared too, so an entry that is right in
-    //! every declared value but carries a fourth key is still rewritten.
-    function propertiesMatch(list as Array<Dictionary>) as Boolean {
-        var raw = null;
-        try {
-            raw = Application.Properties.getValue(PROP_CODES);
-        } catch (e) {
-            Log.warn("[CodeStore] could not read codesList: " + e.getErrorMessage());
-            return false;
-        }
-        if (!(raw instanceof Array) || raw.size() != list.size()) { return false; }
-
-        for (var i = 0; i < list.size(); i++) {
-            var a = raw[i];
-            var b = list[i];
-            if (!(a instanceof Dictionary)) { return false; }
-            if (a.keys().size() != b.keys().size()) { return false; }
-            if (!stringsEqual(a.get(PROP_TEXT), b.get(PROP_TEXT))) { return false; }
-            if (!stringsEqual(a.get(PROP_TITLE), b.get(PROP_TITLE))) { return false; }
-            if (!stringsEqual(a.get(PROP_TYPE), b.get(PROP_TYPE))) { return false; }
-        }
-        return true;
-    }
-
-    //! `==` on Monkey C Strings compares references, so value comparison always goes through
-    //! `equals`. Wrapped here because both sides can be null.
-    function stringsEqual(a as Object?, b as Object?) as Boolean {
-        if (a == null && b == null) { return true; }
-        if (!(a instanceof String) || !(b instanceof String)) { return false; }
-        return a.equals(b);
     }
 }

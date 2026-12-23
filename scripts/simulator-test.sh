@@ -9,7 +9,7 @@
 #
 #   0. settings  codes that exist in the settings editor but not in storage — a fresh install
 #                configured from the phone before it was ever opened — survive the first launch
-#                and leave `codesList` saveable (issue #30). Boot only.
+#                and are still in the phone's settings afterwards (issue #30). Boot only.
 #   1. seed    two codes, one QR containing an `&` and one barcode containing a space, with
 #              nothing cached and nothing generated
 #   2. run     the real app for a while, so it reconciles settings and builds the code on screen

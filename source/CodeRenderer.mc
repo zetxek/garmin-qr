@@ -39,17 +39,31 @@ module CodeRenderer {
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_WHITE);
         var originX = left + quiet;
         var originY = top + quiet;
-        for (var y = 0; y < matrix.size; y++) {
+        var runs = matrix.runs;
+        if (runs != null) {
+            for (var i = 0; i < runs.size(); i += 3) {
+                dc.fillRectangle(
+                    originX + (runs[i + 1] * scale), originY + (runs[i] * scale), runs[i + 2] * scale, scale);
+            }
+            return side;
+        }
+
+        // Reads the modules directly rather than through `matrix.get`: a call per module on a
+        // large symbol costs enough to trip the watchdog on the stricter watches.
+        var modules = matrix.modules;
+        var count = matrix.size;
+        var at = 0;
+        for (var y = 0; y < count; y++) {
             // Coalesce horizontal runs into one rectangle: far fewer draw calls than one per
             // module, which matters on the slower devices.
             var x = 0;
-            while (x < matrix.size) {
-                if (matrix.get(x, y) == 0) { x++; continue; }
-                var run = 1;
-                while (x + run < matrix.size && matrix.get(x + run, y) == 1) { run++; }
-                dc.fillRectangle(originX + (x * scale), originY + (y * scale), run * scale, scale);
-                x += run;
+            while (x < count) {
+                if (modules[at] == 0) { x++; at++; continue; }
+                var start = x;
+                while (x < count && modules[at] == 1) { x++; at++; }
+                dc.fillRectangle(originX + (start * scale), originY, (x - start) * scale, scale);
             }
+            originY += scale;
         }
         return side;
     }
