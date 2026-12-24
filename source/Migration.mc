@@ -7,10 +7,10 @@ import Toybox.Application.Storage;
 //! Existing users must not lose their codes, so the code slots themselves keep the same keys
 //! they always had (`code_N_text`, `code_N_title`, `code_N_type`) and are never rewritten
 //! except to normalise the type value. What this does clean up is the debris earlier releases
-//! left behind, and the `codesList` entries that broke the settings editor.
+//! left behind, and the `codesList` array setting that the phone could not reliably save.
 //!
 //! Runs once, guarded by a stored schema version, and is cheap enough for the startup slice:
-//! a handful of Storage operations over at most ten slots.
+//! a handful of Storage operations over at most twenty slots.
 (:app)
 module Migration {
 
@@ -18,7 +18,9 @@ module Migration {
 
     //! 1 is any release before on-device generation; those installs have no marker at all.
     const SCHEMA_ON_DEVICE_CODES = 2;
-    const CURRENT = SCHEMA_ON_DEVICE_CODES;
+    //! The phone's settings went from one array to plain fields.
+    const SCHEMA_PLAIN_SETTINGS = 3;
+    const CURRENT = SCHEMA_PLAIN_SETTINGS;
 
     function storedSchema() as Number {
         var value = null;
@@ -39,6 +41,9 @@ module Migration {
         if (from < SCHEMA_ON_DEVICE_CODES) {
             toOnDeviceCodes();
         }
+        if (from < SCHEMA_PLAIN_SETTINGS) {
+            toPlainSettings(from);
+        }
 
         try {
             Storage.setValue(SCHEMA_KEY, CURRENT);
@@ -52,28 +57,24 @@ module Migration {
     function toOnDeviceCodes() as Void {
         normaliseTypes();
         dropObsoleteKeys();
+    }
 
-        // Republish `codesList` from Storage. Older releases wrote a `code_$index_timestamp`
-        // key into every entry, and a literal null for a deleted code; neither is in the
-        // settings schema, and together they are what made the Connect IQ settings editor fail
-        // to save (issue #30). Rewriting from Storage leaves only the three declared keys.
-        //
-        // Only when Storage has codes, though. A fresh install has no schema marker either, so
-        // this runs on first launch too — and if the user configured their codes in the
-        // settings editor before ever opening the app, `codesList` is full while Storage is
-        // still empty. Publishing that empty Storage would delete exactly the codes they had
-        // just added. Nothing needs republishing in that case: `codesList` was written by the
-        // editor, so it is already in the declared shape, and `CodeStore.reconcile()` runs
-        // straight after this to copy it into Storage.
-        if (CodeStore.count() == 0) {
-            Log.debug("[Migration] no codes in storage, leaving codesList alone");
-            return;
+    //! Move the codes from the `codesList` array to the plain settings that replaced it.
+    function toPlainSettings(from as Number) as Void {
+        var unsaved = [] as Array<Dictionary>;
+        // From 0.1.0 on, `codesList` was what the phone last saved, so it may hold edits made
+        // since the app was last open. Before that the two could disagree at random and Storage
+        // is what the user saw on the watch -- unless it is empty, which means the codes were
+        // set up on the phone and the app was never opened.
+        if (from >= SCHEMA_ON_DEVICE_CODES || CodeStore.count() == 0) {
+            unsaved = CodeStore.adoptLegacyList();
         }
-        try {
-            CodeStore.publishProperties();
-        } catch (e) {
-            Log.warn("[Migration] could not republish settings: " + e.getErrorMessage());
-        }
+        unsaved.addAll(CodeStore.mergePhoneCodes());
+
+        // Normally this empties the array. A code that did not fit stays in it, because
+        // publishing is about to overwrite the only other copy.
+        CodeStore.keepForLater(unsaved);
+        CodeStore.publishProperties();
     }
 
     //! Older releases stored the code type in whatever form the settings editor handed over:

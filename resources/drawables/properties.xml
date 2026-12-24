@@ -1,6 +1,38 @@
 <properties>
     <property id="appVersion" type="string">0.3.0</property>
+    <!-- Where 0.7.0 and older kept the codes. Not a setting any more, but an update deletes
+         properties that are no longer declared, and Migration still has to read it. -->
     <property id="codesList" type="array"></property>
+    <property id="code1Text" type="string"></property>
+    <property id="code1Title" type="string"></property>
+    <property id="code1Type" type="number">0</property>
+    <property id="code2Text" type="string"></property>
+    <property id="code2Title" type="string"></property>
+    <property id="code2Type" type="number">0</property>
+    <property id="code3Text" type="string"></property>
+    <property id="code3Title" type="string"></property>
+    <property id="code3Type" type="number">0</property>
+    <property id="code4Text" type="string"></property>
+    <property id="code4Title" type="string"></property>
+    <property id="code4Type" type="number">0</property>
+    <property id="code5Text" type="string"></property>
+    <property id="code5Title" type="string"></property>
+    <property id="code5Type" type="number">0</property>
+    <property id="code6Text" type="string"></property>
+    <property id="code6Title" type="string"></property>
+    <property id="code6Type" type="number">0</property>
+    <property id="code7Text" type="string"></property>
+    <property id="code7Title" type="string"></property>
+    <property id="code7Type" type="number">0</property>
+    <property id="code8Text" type="string"></property>
+    <property id="code8Title" type="string"></property>
+    <property id="code8Type" type="number">0</property>
+    <property id="code9Text" type="string"></property>
+    <property id="code9Title" type="string"></property>
+    <property id="code9Type" type="number">0</property>
+    <property id="code10Text" type="string"></property>
+    <property id="code10Title" type="string"></property>
+    <property id="code10Type" type="number">0</property>
     <property id="keepScreenOn" type="boolean">true</property>
 
     <property id="serviceUrl" type="string">https://qr-gen.adrianmoreno.info</property>

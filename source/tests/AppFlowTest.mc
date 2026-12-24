@@ -258,6 +258,96 @@ function generatedCodesNeverHitTheNetwork(logger as Test.Logger) as Boolean {
     return true;
 }
 
+//! The longest code the settings accept must be cut into slices small enough for the watchdog,
+//! and still be done within a few seconds at one slice every 50 ms.
+//!
+//! The simulator does not run the watchdog in unit tests, so this can only check the slicing.
+//! `scripts/watchdog-test.sh` runs the real app under it.
+(:test)
+function theLongestCodeIsBuiltInManySmallSlices(logger as Test.Logger) as Boolean {
+    var text = "https://example.com/";
+    while (text.length() < 256) { text += "a"; }
+
+    var builder = new QrBuilder(text);
+    var slices = 1;
+    while (slices < 200 && !builder.advance()) { slices++; }
+    logger.debug("256 characters took " + slices + " slices");
+
+    Test.assertMessage(!builder.failed && builder.matrix != null, "the builder finished");
+    Test.assertEqualMessage(builder.matrix.size, 65, "version 12 for this payload");
+    // The runs it is drawn from must cover exactly the dark modules, also after being stored.
+    TestSupport.reset();
+    CodeStore.save(0, "Long", text, CodeStore.TYPE_QR);
+    CodeStore.putMatrix(0, builder.matrix as QrMatrix);
+    var cached = CodeStore.cachedMatrix(0);
+    Test.assertMessage(cached != null && cached.runs != null, "a large symbol is cached with its runs");
+    var redrawn = new QrMatrix(65);
+    var runs = cached.runs as ByteArray;
+    for (var i = 0; i < runs.size(); i += 3) {
+        for (var x = 0; x < runs[i + 2]; x++) { redrawn.set(runs[i + 1] + x, runs[i], 1); }
+    }
+    Test.assertMessage(redrawn.modules.equals(cached.modules), "the runs redraw the same symbol");
+
+    // A release without runs may have replaced the symbol and left these runs behind.
+    Storage.setValue(CodeStore.matrixRunsTextKey(0), "something else");
+    Test.assertMessage(CodeStore.cachedMatrix(0) == null, "runs of another code are not drawn");
+
+    Test.assertMessage(slices > 50, "the work was spread out, got " + slices + " slices");
+    Test.assertMessage(slices < 120, "but not over more than six seconds, got " + slices + " slices");
+    return true;
+}
+
+//! Opening the menu hides the code screen, which stops the timer that builds the code. Coming
+//! back has to start it again, or the screen says "Generating code..." until the app is restarted.
+(:test)
+function comingBackFromTheMenuFinishesTheCode(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Application.Properties.setValue(CodeGeneration.SETTING, true);
+    CodeStore.save(0, "Pass", "https://example.com/pass?id=42&type=member", CodeStore.TYPE_QR);
+    TestSupport.fakeService();
+
+    var view = new AppView();
+    Test.assertMessage(view.generating, "generation starts with the view");
+    view.onHide();
+    Test.assertMessage(!view.generating, "the menu pauses it");
+    view.onShow();
+    Test.assertMessage(view.generating, "and coming back resumes it");
+
+    for (var i = 0; i < 100 && view.generating; i++) { view.onGenerateTick(); }
+    Test.assertMessage(view.currentMatrix != null, "the code is finished");
+    view.onShow();
+    Test.assertMessage(!view.generating, "nothing is left to resume");
+    return true;
+}
+
+//! The code can change while the menu has paused its build. What was being built must not end up
+//! on screen, or in the cache, as the new code.
+(:test)
+function aPausedBuildOfAnEditedCodeIsDropped(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Application.Properties.setValue(CodeGeneration.SETTING, true);
+    CodeStore.save(0, "Pass", "https://example.com/pass?id=42&type=member", CodeStore.TYPE_QR);
+    TestSupport.fakeService();
+    var view = new AppView();
+    view.onHide();
+
+    CodeStore.save(0, "Pass", "B", CodeStore.TYPE_QR);
+    view.onShow();
+    for (var i = 0; i < 200 && view.generating; i++) { view.onGenerateTick(); }
+    var matrix = CodeStore.cachedMatrix(0);
+    Test.assertMessage(matrix != null, "the new code was built");
+    Test.assertEqualMessage(matrix.size, 21, "and it is the short one");
+
+    CodeStore.save(0, "Pass", "https://example.com/pass?id=42&type=member", CodeStore.TYPE_QR);
+    view.onCodesChanged();
+    view.onHide();
+    Application.Properties.setValue(CodeGeneration.SETTING, false);
+    view.onCodesChanged();
+    view.onShow();
+    Test.assertMessage(!view.generating, "nothing resumes once generation is off");
+    return true;
+}
+
 //! A QR is built across timer slices, so the builder must reach a finished matrix.
 (:test)
 function theIncrementalBuilderFinishesAQrCode(logger as Test.Logger) as Boolean {
@@ -270,15 +360,8 @@ function theIncrementalBuilderFinishesAQrCode(logger as Test.Logger) as Boolean 
     Test.assertMessage(builder.matrix != null, "a matrix was produced");
     Test.assertEqualMessage(builder.matrix.size, 29, "version 3 for this payload");
 
-    // It must agree with the one-shot encoder, which the reference tests pin down.
-    var direct = Qr.encode("https://example.com/pass?id=42&type=member");
-    for (var y = 0; y < direct.size; y++) {
-        for (var x = 0; x < direct.size; x++) {
-            Test.assertEqualMessage(builder.matrix.get(x, y), direct.get(x, y),
-                "module " + x + "," + y + " differs from the one-shot encoder");
-        }
-    }
-    logger.debug("builder finished in " + steps + " slices and matches Qr.encode");
+    // The symbol itself is checked against the reference in QrTest, through this same builder.
+    logger.debug("builder finished in " + steps + " slices");
     return true;
 }
 
@@ -426,13 +509,11 @@ function editingAPermanentlyFailedCodeRetriesIt(logger as Test.Logger) as Boolea
     return true;
 }
 
-//! Regression test for issue #30, driven through the real on-device "Add Code" entry point
-//! rather than calling `CodeStore` directly: `AddCodeMenu.save()` is the only thing that ever
-//! writes `codesList` in response to something the user did on the watch, and it must leave the
-//! property in the exact shape `resources/settings.xml` declares, or the next save from the
-//! Connect IQ settings editor fails.
+//! Driven through the real on-device "Add Code" entry point rather than calling `CodeStore`
+//! directly: a code added on the watch has to be there the next time the phone's settings open,
+//! and still be on the watch after the restart that reads those settings back.
 (:test)
-function addingACodeOnTheWatchLeavesCodesListSchemaClean(logger as Test.Logger) as Boolean {
+function addingACodeOnTheWatchReachesThePhone(logger as Test.Logger) as Boolean {
     TestSupport.reset();
 
     var menu = new AddCodeMenu(new AppView());
@@ -441,15 +522,12 @@ function addingACodeOnTheWatchLeavesCodesListSchemaClean(logger as Test.Logger) 
     menu.codeType = CodeStore.TYPE_BARCODE;
     menu.save();
 
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    Test.assertEqualMessage(raw.size(), 1, "the code added on the watch reached codesList");
+    TestSupport.assertStringEquals(CodeStore.phoneText(0), "MEMBER 12345", "text");
+    TestSupport.assertStringEquals(CodeStore.phoneTitle(0), "Gym", "title");
+    TestSupport.assertStringEquals(CodeStore.phoneType(0), CodeStore.TYPE_BARCODE, "type");
 
-    var entry = raw[0] as Dictionary;
-    Test.assertEqualMessage(entry.keys().size(), 3, "only the three declared keys are present");
-    Test.assertMessage(entry.get(CodeStore.PROP_TEXT) != null, "text is not null");
-    Test.assertMessage(entry.get(CodeStore.PROP_TITLE) != null, "title is not null");
-    Test.assertMessage(entry.get(CodeStore.PROP_TYPE) != null, "type is not null");
-    logger.debug("codesList after an on-watch add has exactly the declared keys");
+    CodeStore.reconcile();
+    Test.assertEqualMessage(CodeStore.count(), 1, "the code survives a restart");
     return true;
 }
 

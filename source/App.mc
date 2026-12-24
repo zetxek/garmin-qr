@@ -43,7 +43,7 @@ class App extends Application.AppBase {
         backlight = new Backlight();
         loadSettings();
         // Before anything reads storage: an install upgraded from an older release still has
-        // legacy type values and settings entries the editor cannot save.
+        // legacy type values and its phone settings in the old array.
         Migration.run();
         CodeStore.reconcile();
 
@@ -55,9 +55,9 @@ class App extends Application.AppBase {
         return [ new GlanceView() ];
     }
 
-    //! Fired when the phone pushes new settings. `codesList` is authoritative here — the user
-    //! has just edited it — so it is copied into Storage, invalidating only the codes whose
-    //! encoded content actually changed.
+    //! Fired when the phone pushes new settings. They are authoritative here — the user has just
+    //! edited them — so they are copied into Storage, invalidating only the codes whose encoded
+    //! content actually changed.
     (:app)
     function onSettingsChanged() {
         Log.debug("[App] settings changed");

@@ -47,25 +47,22 @@ function upgradeNormalisesLegacyTypeValues(logger as Test.Logger) as Boolean {
     return true;
 }
 
-//! The settings editor could not save while `codesList` carried an undeclared key or a null
-//! hole. Republishing from Storage is what unbreaks issue #30 for an existing install.
+//! The array setting the phone could not save is emptied, and the codes show up in the plain
+//! settings that replaced it.
 (:test)
-function upgradeRepublishesSettingsTheEditorCanSave(logger as Test.Logger) as Boolean {
+function upgradeMovesCodesToThePlainSettings(logger as Test.Logger) as Boolean {
     TestSupport.seedLegacyInstall();
     Migration.run();
 
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    Test.assertEqualMessage(raw.size(), 3, "one entry per code, no null holes");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 0, "the old array is empty");
+    TestSupport.assertStringEquals(CodeStore.phoneText(0),
+        "https://example.com/pass?id=42&type=member", "code 1 text");
+    TestSupport.assertStringEquals(CodeStore.phoneTitle(1), "Loyalty", "code 2 title");
+    TestSupport.assertStringEquals(CodeStore.phoneType(1), CodeStore.TYPE_BARCODE, "code 2 type");
+    TestSupport.assertStringEquals(CodeStore.phoneText(2), "PLAIN", "code 3 text");
 
-    for (var i = 0; i < raw.size(); i++) {
-        var entry = raw[i];
-        Test.assertMessage(entry instanceof Dictionary, "entry " + i + " is a dictionary");
-        var keys = (entry as Dictionary).keys();
-        Test.assertEqualMessage(keys.size(), 3, "entry " + i + " has only the declared keys");
-        Test.assertMessage((entry as Dictionary).get("code_$index_timestamp") == null,
-            "entry " + i + " no longer carries a timestamp");
-    }
-    logger.debug("codesList republished with only the three declared keys");
+    CodeStore.reconcile();
+    Test.assertEqualMessage(CodeStore.count(), 3, "and the first start after it changes nothing");
     return true;
 }
 
@@ -117,22 +114,16 @@ function upgradeRunsOnceAndIsSafeOnAFreshInstall(logger as Test.Logger) as Boole
     return true;
 }
 
-//! The reproduction in issue #30, from a fresh install: the codes are configured in the Connect
-//! IQ settings editor *before* the app is ever opened, so `codesList` is full and Storage is
-//! still empty on the first launch.
+//! Someone set their codes up on the phone with 0.7.0, never opened the app, and then updated.
 (:test)
-function freshInstallKeepsCodesConfiguredFromThePhone(logger as Test.Logger) as Boolean {
+function codesOnlyInTheOldSettingsSurviveTheUpgrade(logger as Test.Logger) as Boolean {
     TestSupport.reset();
     Storage.deleteValue(Migration.SCHEMA_KEY);
-
-    var pushed = [] as Array<Dictionary>;
-    for (var i = 0; i < 2; i++) {
-        var entry = {};
-        entry.put(CodeStore.PROP_TYPE, CodeStore.TYPE_QR);
-        entry.put(CodeStore.PROP_TITLE, "From phone " + i);
-        entry.put(CodeStore.PROP_TEXT, "pushed-" + i);
-        pushed.add(entry);
-    }
+    var pushed = [
+        TestSupport.legacyEntry("From phone 0", "pushed-0", "0"),
+        null,
+        TestSupport.legacyEntry("From phone 1", "pushed-1", 1)
+    ] as Array;
     Application.Properties.setValue(CodeStore.PROP_CODES, pushed as Application.PropertyValueType);
 
     // Exactly what App.getInitialView does, in that order.
@@ -140,45 +131,109 @@ function freshInstallKeepsCodesConfiguredFromThePhone(logger as Test.Logger) as 
     CodeStore.reconcile();
 
     Test.assertEqualMessage(CodeStore.count(), 2, "both codes reached Storage");
-    Test.assertEqualMessage(TestSupport.propertiesEntryCount(), 2,
-        "and the settings editor still has them");
     TestSupport.assertStringEquals(CodeStore.getText(0), "pushed-0", "code 1 text");
     TestSupport.assertStringEquals(CodeStore.getText(1), "pushed-1", "code 2 text");
-
-    logger.debug("codes configured before the first launch survive it");
+    Test.assertMessage(CodeStore.isBarcode(1), "code 2 type");
+    TestSupport.assertStringEquals(CodeStore.phoneText(1), "pushed-1", "and the phone shows them");
     return true;
 }
 
-//! The republish must be driven by the *shape* of `codesList`, not by the values that survive
-//! reading it. An entry whose only defect is the undeclared timestamp key reads back clean, so
-//! comparing sanitised values reports "nothing to do" and leaves the editor broken.
+//! From 0.1.0 to 0.7.0 the phone's list won over what was on the watch, so an edit saved there
+//! before the update has to arrive.
 (:test)
-function upgradeRewritesAnEntryThatOnlyDiffersByAnUndeclaredKey(logger as Test.Logger) as Boolean {
+function anEditSavedBeforeTheUpgradeIsKept(logger as Test.Logger) as Boolean {
     TestSupport.reset();
-    Storage.deleteValue(Migration.SCHEMA_KEY);
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    CodeStore.save(0, "Gym", "old-number", CodeStore.TYPE_BARCODE);
+    var pushed = [TestSupport.legacyEntry("Gym", "new-number", "1")] as Array;
+    Application.Properties.setValue(CodeStore.PROP_CODES, pushed as Application.PropertyValueType);
 
-    Storage.setValue("code_0_text", "MEMBER 12345");
-    Storage.setValue("code_0_title", "Loyalty");
-    Storage.setValue("code_0_type", CodeStore.TYPE_QR);
+    Test.assertMessage(Migration.run(), "schema 2 migrates");
+    CodeStore.reconcile();
 
-    var legacy = [
-        {
-            "code_$index_text" => "MEMBER 12345",
-            "code_$index_title" => "Loyalty",
-            "code_$index_type" => "0",
-            "code_$index_timestamp" => 123456
-        }
-    ] as Array<Application.PropertyValueType>;
-    Application.Properties.setValue(CodeStore.PROP_CODES, legacy);
+    Test.assertEqualMessage(CodeStore.count(), 1, "still one code");
+    TestSupport.assertStringEquals(CodeStore.getText(0), "new-number", "the phone's edit won");
+    TestSupport.assertStringEquals(CodeStore.phoneText(0), "new-number", "and is in the new settings");
+    return true;
+}
+
+//! The updated settings page starts out empty, so someone may type a code into it before opening
+//! the app. It must not replace the code that was already in that slot, nor delete the rest.
+(:test)
+function aCodeTypedBeforeFirstOpeningTheUpdateDisplacesNothing(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    CodeStore.save(0, "Gym", "gym-1", CodeStore.TYPE_BARCODE);
+    CodeStore.save(1, "Pool", "pool-1", CodeStore.TYPE_QR);
+    TestSupport.phoneSaves(0, "Library", "library-1", 0);
+
+    Migration.run();
+    CodeStore.reconcile();
+
+    Test.assertEqualMessage(CodeStore.count(), 3, "all three codes are there");
+    TestSupport.assertStringEquals(CodeStore.getText(0), "library-1", "the new code is where it was typed");
+    TestSupport.assertStringEquals(CodeStore.getText(1), "pool-1", "the second code did not move");
+    TestSupport.assertStringEquals(CodeStore.getText(2), "gym-1", "the first moved to a free slot");
+    Test.assertMessage(CodeStore.isBarcode(2), "and is still a barcode");
+    TestSupport.assertStringEquals(CodeStore.phoneText(2), "gym-1", "and the phone shows it there");
+    return true;
+}
+
+//! The same number as a QR code and as a barcode are two different codes.
+(:test)
+function theSameTextWithAnotherTypeDisplacesNothing(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    CodeStore.save(0, "Gym", "12345", CodeStore.TYPE_BARCODE);
+    TestSupport.phoneSaves(0, "", "12345", 0);
 
     Migration.run();
 
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    Test.assertEqualMessage(raw.size(), 1, "still one code");
-    var entry = raw[0] as Dictionary;
-    Test.assertEqualMessage(entry.keys().size(), 3, "the undeclared key was rewritten away");
-    Test.assertMessage(entry.get("code_$index_timestamp") == null, "no timestamp key survives");
+    Test.assertEqualMessage(CodeStore.count(), 2, "both are there");
+    Test.assertMessage(!CodeStore.isBarcode(0), "the QR code is where it was typed");
+    Test.assertMessage(CodeStore.isBarcode(1), "the barcode moved to a free slot");
+    return true;
+}
 
-    logger.debug("a lone legacy entry is republished, not skipped");
+//! With every slot taken, a code typed before first opening the update waits until one is free.
+(:test)
+function aCodeWithoutRoomIsKeptUntilThereIsSome(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    Storage.setValue(Migration.SCHEMA_KEY, Migration.SCHEMA_ON_DEVICE_CODES);
+    for (var slot = 0; slot < CodeStore.MAX_CODES; slot++) {
+        CodeStore.save(slot, "", "watch-" + slot, CodeStore.TYPE_QR);
+    }
+    TestSupport.phoneSaves(0, "Library", "library-1", 1);
+
+    Migration.run();
+    CodeStore.reconcile();
+    TestSupport.assertStringEquals(CodeStore.getText(0), "watch-0", "the watch's code stays");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 1, "the typed one is kept");
+
+    CodeStore.deleteSlot(4);
+    CodeStore.publishProperties();
+    CodeStore.reconcile();
+    TestSupport.assertStringEquals(CodeStore.getText(4), "library-1", "it gets the free slot");
+    Test.assertMessage(CodeStore.isBarcode(4), "with its type");
+    TestSupport.assertStringEquals(CodeStore.phoneText(4), "library-1", "and the phone shows it");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 0, "nothing is left waiting");
+
+    CodeStore.reconcile();
+    Test.assertEqualMessage(CodeStore.count(), CodeStore.MAX_CODES, "and the next start changes nothing");
+    return true;
+}
+
+//! More codes can be waiting than there are slots. Making room for one must not drop the rest.
+(:test)
+function everyKeptCodeSurvivesAPartialImport(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    var kept = [] as Array<Dictionary>;
+    for (var i = 0; i < 25; i++) { kept.add(TestSupport.legacyEntry("", "kept-" + i, "0")); }
+    CodeStore.keepForLater(kept);
+
+    CodeStore.importKeptCodes();
+
+    Test.assertEqualMessage(CodeStore.count(), CodeStore.MAX_CODES, "every slot is used");
+    Test.assertEqualMessage(TestSupport.legacyListSize(), 5, "and the other five still wait");
     return true;
 }

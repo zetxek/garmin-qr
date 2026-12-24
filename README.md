@@ -47,18 +47,20 @@ You can manage your QR and barcode entries using the Garmin Connect IQ app or Ga
 
 - **Add a Code:**
   1. Open the app settings from the Connect IQ app or Garmin Express.
-  2. Tap 'Add' or the plus (+) button to create a new code entry.
-  3. Choose the code type (QR or Barcode), enter a title, and the text to encode.
+  2. Go to the first empty "Code" entry. There are ten; codes 11 to 20 can only be added and
+     edited on the watch.
+  3. Enter the text or number to encode and, if you like, a title. Choose the type (QR or Barcode).
   4. Save your changes and sync with your device.
 
 - **Edit a Code:**
-  1. In the app settings, tap on an existing code entry.
+  1. In the app settings, find the code's entry.
   2. Change the title, type, or text as needed.
   3. Save and sync.
 
 - **Remove a Code:**
-  1. In the app settings, tap the delete (trash) icon or swipe to remove a code entry.
-  2. Save and sync.
+  1. In the app settings, clear the code's text.
+  2. Save and sync. At least one of the ten entries has to keep a code: if all of them are
+     empty, nothing is deleted. Delete the last one on the watch.
 
 - **Refresh Codes on Device:**
   - On your watch, open the app and press the menu button (key 4) to access the code menu.
@@ -212,11 +214,18 @@ monkeydo bin/integration.prg fenix7pro -t integrationSeedRendered
 | `resources/` | UI resources, strings and the settings schema |
 | `manifest.xml` | App configuration and device support |
 
-Two rules are worth knowing before changing anything:
+Four rules are worth knowing before changing anything:
 
 - **Compare Strings with `.equals()`, never `==`.** In Monkey C `==` on Strings compares
   references, so two equal strings read from storage are never `==`. This caused the image cache
   to be discarded on every load.
+- **The phone settings are plain fields, never an array or a group.** Garmin's phone app
+  [loses array settings](https://forums.garmin.com/developer/connect-iq/i/bug-reports/array-settings-still-cannot-be-saved-from-garmin-connect-mobile-corrupts-saving-of-all-app-settings-store-released-data-field)
+  while telling the user they were saved. Most of the app's one-star reviews came from that.
+- **No slice of work may grow with the size of a code.** Connect IQ kills an app that runs too long
+  without returning to the system: after 240,000 bytecodes on most watches, 120,000 on the
+  Forerunner 255 and 255S. The simulator does not enforce this in unit tests, so
+  `scripts/watchdog-test.sh` runs the real app with the longest code.
 - **The glance process only links `(:glance)` symbols.** `GlanceView` and `CodeStore` carry that
   annotation. Anything the glance needs must have it too, and anything it does not need should
   not, because the glance has a much smaller memory budget than the app.

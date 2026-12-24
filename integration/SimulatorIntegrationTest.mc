@@ -221,8 +221,7 @@ function integrationVerifyNoRedownload(logger as Test.Logger) as Boolean {
 }
 
 //! Issue #30, end to end: codes configured in the settings editor before the app has ever been
-//! opened must survive the first launch, and `codesList` must still be something the editor can
-//! save afterwards.
+//! opened must survive the first launch, and still be in those settings afterwards.
 //!
 //! The unit suite calls `Migration.run()` and `CodeStore.reconcile()` by hand. This drives the
 //! real `getInitialView`, which is where the order of those two — and the wipe that used to
@@ -237,26 +236,19 @@ function integrationSeedIssue30(logger as Test.Logger) as Boolean {
     Storage.deleteValue(Migration.SCHEMA_KEY);
     Application.Properties.setValue(CodeGeneration.SETTING, true);
 
-    // `codesList` as the Connect IQ settings editor writes it: the three declared keys, nothing
-    // else. This is step 2 of the reproduction in the issue.
-    var pushed = [
-        {
-            "code_$index_text" => $.SEED_QR_TEXT,
-            "code_$index_title" => $.SEED_QR_TITLE,
-            "code_$index_type" => CodeStore.TYPE_QR
-        },
-        {
-            "code_$index_text" => $.SEED_BARCODE_TEXT,
-            "code_$index_title" => $.SEED_BARCODE_TITLE,
-            "code_$index_type" => CodeStore.TYPE_BARCODE
-        }
-    ] as Array<Application.PropertyValueType>;
-    Application.Properties.setValue(CodeStore.PROP_CODES, pushed);
+    // The phone's settings as the Connect IQ settings editor writes them. This is step 2 of the
+    // reproduction in the issue.
+    CodeStore.publishProperties();   // empties whatever an earlier run left
+    Application.Properties.setValue(CodeStore.phoneTextKey(0), $.SEED_QR_TEXT);
+    Application.Properties.setValue(CodeStore.phoneTitleKey(0), $.SEED_QR_TITLE);
+    Application.Properties.setValue(CodeStore.phoneTextKey(1), $.SEED_BARCODE_TEXT);
+    Application.Properties.setValue(CodeStore.phoneTitleKey(1), $.SEED_BARCODE_TITLE);
+    Application.Properties.setValue(CodeStore.phoneTypeKey(1), 1);
 
     Test.assertEqualMessage(CodeStore.count(), 0, "storage starts empty, as on a fresh install");
     Test.assertEqualMessage(Migration.storedSchema(), 1, "and looks un-migrated");
 
-    logger.debug("SEEDED 2 codes into codesList only, storage empty");
+    logger.debug("SEEDED 2 codes into the phone settings only, storage empty");
     return true;
 }
 
@@ -270,19 +262,13 @@ function integrationVerifyIssue30(logger as Test.Logger) as Boolean {
     TestSupport30.assertText(1, $.SEED_BARCODE_TEXT, "slot 1");
     Test.assertMessage(CodeStore.isBarcode(1), "slot 1 is still a barcode");
 
-    // And the property the settings editor reads is still populated and still in the declared
-    // shape, so step 4 of the reproduction — edit and save again — has something to work with.
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES);
-    Test.assertMessage(raw instanceof Array, "codesList is still an array");
-    Test.assertEqualMessage((raw as Array).size(), 2, "codesList still holds both codes");
-    for (var i = 0; i < (raw as Array).size(); i++) {
-        var entry = (raw as Array)[i];
-        Test.assertMessage(entry instanceof Dictionary, "entry " + i + " is a dictionary");
-        Test.assertEqualMessage((entry as Dictionary).keys().size(), 3,
-            "entry " + i + " carries only the three declared keys");
-    }
+    // And the settings the phone reads are still filled in, so step 4 of the reproduction — edit
+    // and save again — has something to work with.
+    Test.assertMessage(CodeStore.phoneText(0).equals($.SEED_QR_TEXT), "the phone still shows code 1");
+    Test.assertMessage(CodeStore.phoneText(1).equals($.SEED_BARCODE_TEXT), "the phone still shows code 2");
+    Test.assertMessage(CodeStore.phoneType(1).equals(CodeStore.TYPE_BARCODE), "as a barcode");
 
-    logger.debug("VERIFIED codes configured before first launch survived it, codesList intact");
+    logger.debug("VERIFIED codes configured before first launch survived it, phone settings intact");
     return true;
 }
 
@@ -337,6 +323,7 @@ function integrationSeedRendered(logger as Test.Logger) as Boolean {
 
     CodeStore.save(0, "Gym card", $.SEED_QR_TEXT, CodeStore.TYPE_QR);
     CodeStore.save(1, "Loyalty", $.SEED_BARCODE_TEXT, CodeStore.TYPE_BARCODE);
+    CodeStore.publishProperties();
 
     var bitmap = WatchUi.loadResource(Rez.Drawables.LauncherIcon) as WatchUi.BitmapResource;
     CodeStore.putImage(0, bitmap);
@@ -472,5 +459,33 @@ function integrationSeedIssue35BarcodeWide(logger as Test.Logger) as Boolean {
     Test.assertMessage(WideBarcode.enabled(), "wide mode is on for this fixture");
     Test.assertEqualMessage(CodeStore.count(), 1, "one code seeded");
     logger.debug("SEEDED issue #35 barcode with wide mode on");
+    return true;
+}
+
+//! The longest code the settings accept, for `scripts/watchdog-test.sh`.
+(:test)
+function integrationSeedLongestQr(logger as Test.Logger) as Boolean {
+    for (var slot = 0; slot < CodeStore.MAX_CODES; slot++) {
+        CodeStore.deleteSlot(slot);
+    }
+    Storage.deleteValue(CodeStore.PENDING_SLOTS);
+    Application.Properties.setValue(CodeGeneration.SETTING, true);
+
+    var text = "https://example.com/";
+    while (text.length() < 256) { text += "a"; }
+    CodeStore.save(0, "", text, CodeStore.TYPE_QR);
+    CodeStore.publishProperties();
+
+    Test.assertMessage(!CodeStore.isGeneratedValid(0), "nothing generated yet");
+    logger.debug("SEEDED a 256-character QR code");
+    return true;
+}
+
+(:test)
+function integrationVerifyLongestQr(logger as Test.Logger) as Boolean {
+    var matrix = CodeStore.cachedMatrix(0);
+    Test.assertMessage(matrix != null, "the app never finished the code");
+    Test.assertEqualMessage(matrix.size, 65, "version 12");
+    logger.debug("VERIFIED the app built and cached it");
     return true;
 }

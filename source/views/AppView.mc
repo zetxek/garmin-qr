@@ -31,6 +31,10 @@ class AppView extends WatchUi.View {
     var generateTimer as Timer.Timer?;
     var generateFor as Number = -1;
     var builder as QrBuilder?;
+    //! What `builder` is encoding. The slot can change under it while a menu is open.
+    var generateText as String = "";
+    //! True while the timer is driving `builder`.
+    var generating as Boolean = false;
     var emptyLayoutShown as Boolean;
 
     function initialize() {
@@ -51,6 +55,9 @@ class AppView extends WatchUi.View {
 
     function onShow() as Void {
         applyScreenTimeout();
+        // `onHide` stops the timer, so a code still being built when the menu was opened would
+        // otherwise sit on "Generating code..." until the app was restarted.
+        resumeGeneration();
         if (serviceIsInUse()) {
             Connectivity.get().start();
             ImageService.get().pump();
@@ -73,6 +80,7 @@ class AppView extends WatchUi.View {
         }
         currentSlot = -1;
         currentImage = null;
+        if (builder != null && !isBuildCurrent()) { dropBuild(); }
         loadCurrent();
 
         // Only prefetch from the service when it is actually the source. With on-device
@@ -172,9 +180,31 @@ class AppView extends WatchUi.View {
         if (text == null) { return; }
 
         generateFor = slot;
+        generateText = text;
         builder = new QrBuilder(text);
+        resumeGeneration();
+    }
+
+    //! False once the slot being built holds something else, or codes are no longer built here.
+    function isBuildCurrent() as Boolean {
+        var text = CodeStore.getText(generateFor);
+        return CodeGeneration.enabled() && text != null && text.equals(generateText)
+            && !CodeStore.isBarcode(generateFor);
+    }
+
+    function dropBuild() as Void {
+        stopGeneration();
+        builder = null;
+        generateFor = -1;
+    }
+
+    //! Start the timer that drives `builder`, if there is anything to build. 50 ms is the shortest
+    //! interval Connect IQ accepts.
+    function resumeGeneration() as Void {
+        if (builder == null) { return; }
         if (generateTimer == null) { generateTimer = new Timer.Timer(); }
-        generateTimer.start(method(:onGenerateTick), 20, true);
+        generateTimer.start(method(:onGenerateTick), 50, true);
+        generating = true;
     }
 
     //! One slice of generation. The watchdog kills any slice that runs too long, so the work is
@@ -191,11 +221,15 @@ class AppView extends WatchUi.View {
         }
         if (!work.advance()) { return; }
 
-        stopGeneration();
         var slot = generateFor;
         var succeeded = !work.failed && work.matrix != null;
-        builder = null;
-        generateFor = -1;
+        var current = isBuildCurrent();
+        dropBuild();
+        if (!current) {
+            // Caching this would file it under the slot's new code.
+            onCodesChanged();
+            return;
+        }
 
         if (succeeded) {
             CodeStore.putMatrix(slot, work.matrix as QrMatrix);
@@ -222,6 +256,7 @@ class AppView extends WatchUi.View {
 
     function stopGeneration() as Void {
         if (generateTimer != null) { generateTimer.stop(); }
+        generating = false;
     }
 
     function applyScreenTimeout() as Void {

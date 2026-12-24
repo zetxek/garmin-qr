@@ -287,76 +287,44 @@ function saveReportsSuccess(logger as Test.Logger) as Boolean {
 
 // ------------------------------------------------------------------ settings editor
 
-//! Regression test for issue #30. Writing anything the settings schema does not declare — the
-//! app used to add `code_$index_timestamp` on every startup — makes the phone-side editor fail
-//! to save.
+//! The property ids are built in code but declared in properties.xml, so a slot that was declared
+//! in only one of the two would throw here.
 (:test)
-function publishedEntriesOnlyContainDeclaredKeys(logger as Test.Logger) as Boolean {
+function everyPhoneSlotIsDeclared(logger as Test.Logger) as Boolean {
     TestSupport.reset();
-    CodeStore.save(0, "Gym", "MEMBER-12345", CodeStore.TYPE_BARCODE);
-    CodeStore.publishProperties();
-
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    Test.assertEqualMessage(raw.size(), 1, "one code published");
-
-    var entry = raw[0] as Dictionary;
-    Test.assertEqualMessage(entry.keys().size(), 3, "exactly the three declared keys");
-    Test.assertMessage(entry.hasKey(CodeStore.PROP_TEXT), "text key present");
-    Test.assertMessage(entry.hasKey(CodeStore.PROP_TITLE), "title key present");
-    Test.assertMessage(entry.hasKey(CodeStore.PROP_TYPE), "type key present");
-    Test.assertMessage(!entry.hasKey("code_$index_timestamp"), "no undeclared timestamp key");
-    return true;
-}
-
-//! `save` accepts a null title (the on-device add flow never sends one, but the signature
-//! allows it), and `codesList` has no way to represent a missing value for a declared key --
-//! writing one there is exactly the kind of entry the settings editor rejects (issue #30).
-(:test)
-function publishedEntriesNeverCarryANullTitle(logger as Test.Logger) as Boolean {
-    TestSupport.reset();
-    CodeStore.save(0, null, "MEMBER-12345", CodeStore.TYPE_QR);
-    CodeStore.publishProperties();
-
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    var entry = raw[0] as Dictionary;
-    Test.assertMessage(entry.get(CodeStore.PROP_TITLE) != null, "title must not be null");
-    TestSupport.assertStringEquals(entry.get(CodeStore.PROP_TITLE) as String, "", "title falls back to empty");
-    return true;
-}
-
-//! Older releases wrote a literal `null` into the array when a code was deleted, which the
-//! settings editor cannot parse.
-(:test)
-function publishedListIsCompactedWithoutNullHoles(logger as Test.Logger) as Boolean {
-    TestSupport.reset();
-    CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
-    CodeStore.save(1, "B", "bbb", CodeStore.TYPE_QR);
-    CodeStore.save(2, "C", "ccc", CodeStore.TYPE_QR);
-    CodeStore.deleteSlot(1);
-    CodeStore.publishProperties();
-
-    var raw = Application.Properties.getValue(CodeStore.PROP_CODES) as Array;
-    Test.assertEqualMessage(raw.size(), 2, "the deleted entry is removed, not nulled");
-    for (var i = 0; i < raw.size(); i++) {
-        Test.assertMessage(raw[i] instanceof Dictionary ? true : false, "no null entries");
+    for (var slot = 0; slot < CodeStore.PHONE_CODES; slot++) {
+        TestSupport.phoneSaves(slot, "Title " + slot, "text-" + slot, slot % 2);
+    }
+    Test.assertMessage(CodeStore.adoptProperties(), "ten new codes are a change");
+    Test.assertEqualMessage(CodeStore.count(), CodeStore.PHONE_CODES, "every entry became a code");
+    for (var slot = 0; slot < CodeStore.PHONE_CODES; slot++) {
+        TestSupport.assertStringEquals(CodeStore.getText(slot), "text-" + slot, "text of slot " + slot);
+        TestSupport.assertStringEquals(CodeStore.getTitle(slot), "Title " + slot, "title of slot " + slot);
+        Test.assertEqualMessage(CodeStore.isBarcode(slot), slot % 2 == 1, "type of slot " + slot);
     }
     return true;
 }
 
+//! What is on the watch shows up in the phone's settings, slot by slot, and a slot emptied on the
+//! watch is emptied there too.
 (:test)
-function publishSkipsTheWriteWhenNothingChanged(logger as Test.Logger) as Boolean {
+function publishingMirrorsTheSlots(logger as Test.Logger) as Boolean {
     TestSupport.reset();
-    CodeStore.save(0, "Gym", "MEMBER-12345", CodeStore.TYPE_QR);
+    CodeStore.save(0, null, "aaa", CodeStore.TYPE_QR);
+    CodeStore.save(1, "B", "bbb", CodeStore.TYPE_BARCODE);
+    CodeStore.save(2, "C", "ccc", CodeStore.TYPE_QR);
     CodeStore.publishProperties();
 
-    var list = [] as Array<Dictionary>;
-    var entry = {};
-    entry.put(CodeStore.PROP_TYPE, CodeStore.TYPE_QR);
-    entry.put(CodeStore.PROP_TITLE, "Gym");
-    entry.put(CodeStore.PROP_TEXT, "MEMBER-12345");
-    list.add(entry);
+    TestSupport.assertStringEquals(CodeStore.phoneText(0), "aaa", "slot 0 text");
+    TestSupport.assertStringEquals(CodeStore.phoneTitle(0), "", "a missing title is published as empty");
+    TestSupport.assertStringEquals(CodeStore.phoneTitle(1), "B", "slot 1 title");
+    TestSupport.assertStringEquals(CodeStore.phoneType(1), CodeStore.TYPE_BARCODE, "slot 1 type");
 
-    Test.assertMessage(CodeStore.propertiesMatch(list), "an identical list should be recognised as a no-op");
+    CodeStore.deleteSlot(1);
+    CodeStore.publishProperties();
+    TestSupport.assertStringEquals(CodeStore.phoneText(1), "", "the deleted code is gone from the phone");
+    TestSupport.assertStringEquals(CodeStore.phoneTitle(1), "", "and so is its title");
+    TestSupport.assertStringEquals(CodeStore.phoneText(2), "ccc", "the code after it stays where it was");
     return true;
 }
 
@@ -365,20 +333,14 @@ function adoptingSettingsOverwritesStorage(logger as Test.Logger) as Boolean {
     TestSupport.reset();
     CodeStore.save(0, "Old", "old-value", CodeStore.TYPE_QR);
     CodeStore.putImage(0, TestSupport.sampleBitmap());
-
-    var list = [] as Array<Dictionary>;
-    var entry = {};
-    entry.put(CodeStore.PROP_TYPE, 1); // as a Number, the way the editor may send it
-    entry.put(CodeStore.PROP_TITLE, "New");
-    entry.put(CodeStore.PROP_TEXT, "new-value");
-    list.add(entry);
-    Application.Properties.setValue(CodeStore.PROP_CODES, list as Application.PropertyValueType);
+    TestSupport.phoneSaves(0, "New", "new-value", 1);
 
     Test.assertMessage(CodeStore.adoptProperties(), "adopting a different code reports a change");
     TestSupport.assertStringEquals(CodeStore.getText(0), "new-value", "text");
     TestSupport.assertStringEquals(CodeStore.getTitle(0), "New", "title");
     TestSupport.assertStringEquals(CodeStore.getType(0), CodeStore.TYPE_BARCODE, "type");
     Test.assertMessage(!CodeStore.isCacheValid(0), "the old image must not survive");
+    Test.assertMessage(!CodeStore.adoptProperties(), "adopting the same settings again changes nothing");
     return true;
 }
 
@@ -393,11 +355,7 @@ function adoptingSettingsKeepsUnchangedImages(logger as Test.Logger) as Boolean 
     CodeStore.putImage(1, TestSupport.sampleBitmap());
     CodeStore.publishProperties();
 
-    // The phone edits only the second code.
-    var list = CodeStore.readProperties();
-    (list[1] as Dictionary).put(CodeStore.PROP_TEXT, "bbb-edited");
-    Application.Properties.setValue(CodeStore.PROP_CODES, list as Application.PropertyValueType);
-
+    TestSupport.phoneSaves(1, "B", "bbb-edited", 0);
     CodeStore.adoptProperties();
 
     Test.assertMessage(CodeStore.isCacheValid(0), "the untouched code keeps its image");
@@ -410,39 +368,39 @@ function adoptingSettingsRemovesCodesDeletedOnThePhone(logger as Test.Logger) as
     TestSupport.reset();
     CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
     CodeStore.save(1, "B", "bbb", CodeStore.TYPE_QR);
+    CodeStore.publishProperties();
 
-    var list = [] as Array<Dictionary>;
-    var entry = {};
-    entry.put(CodeStore.PROP_TYPE, CodeStore.TYPE_QR);
-    entry.put(CodeStore.PROP_TITLE, "A");
-    entry.put(CodeStore.PROP_TEXT, "aaa");
-    list.add(entry);
-    Application.Properties.setValue(CodeStore.PROP_CODES, list as Application.PropertyValueType);
-
+    TestSupport.phoneSaves(0, "A", "", 0);
     CodeStore.adoptProperties();
 
-    Test.assertEqualMessage(CodeStore.count(), 1, "the removed code is gone from Storage too");
-    Test.assertMessage(CodeStore.getText(1) == null, "slot 1 is empty");
+    Test.assertMessage(CodeStore.getText(0) == null, "the code emptied on the phone is gone");
+    TestSupport.assertStringEquals(CodeStore.getText(1), "bbb", "the other one stays in its slot");
     return true;
 }
 
+//! Settings that were never filled in must not read as "delete everything".
 (:test)
-function malformedSettingsEntriesAreIgnored(logger as Test.Logger) as Boolean {
+function emptySettingsNeverWipeTheWatch(logger as Test.Logger) as Boolean {
     TestSupport.reset();
+    CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
+    Test.assertMessage(!CodeStore.adoptProperties(), "nothing to adopt");
+    Test.assertEqualMessage(CodeStore.count(), 1, "the code is still there");
+    return true;
+}
 
-    var good = {};
-    good.put(CodeStore.PROP_TYPE, CodeStore.TYPE_QR);
-    good.put(CodeStore.PROP_TITLE, "A");
-    good.put(CodeStore.PROP_TEXT, "aaa");
+//! The phone only knows the first ten slots, so it cannot be asking to delete the others.
+(:test)
+function codesPastThePhonesReachAreLeftAlone(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
+    CodeStore.save(CodeStore.PHONE_CODES, "Watch only", "zzz", CodeStore.TYPE_QR);
+    CodeStore.publishProperties();
+    CodeStore.reconcile();
+    TestSupport.phoneSaves(0, "A", "edited", 0);
+    CodeStore.adoptProperties();
 
-    var blank = {};
-    blank.put(CodeStore.PROP_TEXT, "");
-
-    var list = [null, blank, good] as Array;
-    Application.Properties.setValue(CodeStore.PROP_CODES, list as Application.PropertyValueType);
-
-    var parsed = CodeStore.readProperties();
-    Test.assertEqualMessage(parsed.size(), 1, "only the well-formed entry survives");
+    TestSupport.assertStringEquals(CodeStore.getText(0), "edited", "the phone's edit arrived");
+    TestSupport.assertStringEquals(CodeStore.getText(CodeStore.PHONE_CODES), "zzz", "the eleventh code survived");
     return true;
 }
 
@@ -451,10 +409,27 @@ function malformedSettingsEntriesAreIgnored(logger as Test.Logger) as Boolean {
 function reconcilePublishesWatchOnlyCodes(logger as Test.Logger) as Boolean {
     TestSupport.reset();
     CodeStore.save(0, "Watch", "added-on-watch", CodeStore.TYPE_QR);
-    Application.Properties.setValue(CodeStore.PROP_CODES, [] as Array<Application.PropertyValueType>);
+    CodeStore.reconcile();
+    TestSupport.assertStringEquals(CodeStore.phoneText(0), "added-on-watch", "the watch code is published");
+    return true;
+}
+
+//! A code that could not be published is missing from the phone's settings. The next start must
+//! not take that for a deletion.
+(:test)
+function aFailedPublishIsRetriedNotAdopted(logger as Test.Logger) as Boolean {
+    TestSupport.reset();
+    CodeStore.save(0, "A", "aaa", CodeStore.TYPE_QR);
+    CodeStore.publishProperties();
+    CodeStore.save(1, "B", "bbb", CodeStore.TYPE_QR);
+    CodeStore.setPendingPublishes([1] as Array<Number>);
+    TestSupport.phoneSaves(0, "A", "edited", 0);
 
     CodeStore.reconcile();
 
-    Test.assertEqualMessage(TestSupport.propertiesEntryCount(), 1, "the watch code is published");
+    Test.assertEqualMessage(CodeStore.count(), 2, "both codes are still on the watch");
+    TestSupport.assertStringEquals(CodeStore.phoneText(1), "bbb", "and the second reached the phone");
+    TestSupport.assertStringEquals(CodeStore.getText(0), "edited", "an edit to another slot is adopted");
+    Test.assertMessage(Storage.getValue(CodeStore.PUBLISH_PENDING) == null, "nothing left to retry");
     return true;
 }

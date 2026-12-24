@@ -19,6 +19,8 @@ module TestSupport {
         Storage.deleteValue(CodeStore.GLANCE_META_TYPE);
         Storage.deleteValue(CodeStore.PENDING_SLOTS);
         Application.Properties.setValue(CodeStore.PROP_CODES, [] as Array<Application.PropertyValueType>);
+        for (var slot = 0; slot < CodeStore.PHONE_CODES; slot++) { phoneSaves(slot, "", "", 0); }
+        Storage.deleteValue(CodeStore.PUBLISH_PENDING);
         // Most of these tests are about the download path, so they opt out of on-device
         // generation explicitly. Tests that want generation turn it back on themselves.
         Application.Properties.setValue(CodeGeneration.SETTING, false);
@@ -137,7 +139,23 @@ module TestSupport {
         Application.Properties.setValue(CodeStore.PROP_CODES, legacy);
     }
 
-    function propertiesEntryCount() as Number {
+    //! What the Connect IQ settings editor does to one entry when the user taps save.
+    function phoneSaves(slot as Number, title as String, text as String, type as Number) as Void {
+        Application.Properties.setValue(CodeStore.phoneTextKey(slot), text);
+        Application.Properties.setValue(CodeStore.phoneTitleKey(slot), title);
+        Application.Properties.setValue(CodeStore.phoneTypeKey(slot), type);
+    }
+
+    //! One entry of the `codesList` array that 0.7.0 and older used.
+    function legacyEntry(title as String, text as String, type as Object) as Dictionary {
+        var entry = {};
+        entry.put(CodeStore.PROP_TYPE, type);
+        entry.put(CodeStore.PROP_TITLE, title);
+        entry.put(CodeStore.PROP_TEXT, text);
+        return entry;
+    }
+
+    function legacyListSize() as Number {
         var raw = Application.Properties.getValue(CodeStore.PROP_CODES);
         return raw instanceof Array ? raw.size() : 0;
     }
